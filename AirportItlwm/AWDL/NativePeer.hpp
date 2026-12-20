@@ -22,6 +22,8 @@ static_assert(offsetof(AirportAWDLNativeDataCountersDelta, rxBytes) == 0x20, "na
 class OSObject;
 extern "C" OSObject *AirportAWDLGetNativePeerManager(void *)
     __asm__("__ZN23IO80211SkywalkInterface14getPeerManagerEv");
+extern "C" bool AirportAWDLNativeInfraPriorityRequired(void *)
+    __asm__("__ZN22IO80211AWDLPeerManager25infraPriorityModeRequiredEv");
 extern "C" bool AirportAWDLLockNativePeers(void *)
     __asm__("__ZN18IO80211PeerManager12lockDataPathEv");
 extern "C" void AirportAWDLUnlockNativePeers(void *)

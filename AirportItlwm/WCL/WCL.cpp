@@ -20,6 +20,12 @@
 
 extern IOCommandGate *_fCommandGate;
 
+// -fapple-kext gives each translation unit its own inline function statics.
+AirportWCL::InfraRealtimeTracker &AirportWCL::infraRealtimeFor(const void *owner)
+{
+    return splitScanBurstFor(owner).realtime;
+}
+
 struct AirportItlwmSkywalkInterface::CountryUpdate {
     AirportItlwmSkywalkInterface *interface;
     AirportItlwm *controller;
@@ -1062,6 +1068,13 @@ void AirportItlwmSkywalkInterface::handleWCLLink(bool up)
 {
     if (wclStopping)
         return;
+#ifdef KERNEL
+    if (up && !portAuthorized) {
+        uint64_t nowNS = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNS);
+        AirportWCL::splitScanBurstFor(this).realtime.noteLinkUp(nowNS / 1000ULL);
+    }
+#endif
     portAuthorized = up;
     if (!up && wclLinkIndicated) {
         AirportWCL::LinkStatusEvent event = {};
@@ -1774,8 +1787,7 @@ IOReturn AirportItlwmSkywalkInterface::setSCAN_CONTROL(apple80211_scan_control_p
         if (suppressActiveScan) {
             ic->ic_flags &= ~IEEE80211_F_BGSCAN;
 #ifdef KERNEL
-            if (fHalService->getDriverController())
-                fHalService->getDriverController()->clearScanningFlags();
+            AirportWCL::abortDriverScan(fHalService);
 #endif
             finishWCLScan(kIOReturnSuccess);
         }

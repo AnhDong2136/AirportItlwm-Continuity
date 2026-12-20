@@ -916,6 +916,11 @@ inline uint64_t sampleInfraRealtimePackets(const Ic *ic) {
 }
 
 struct InfraRealtimeTracker {
+    static constexpr uint64_t LinkSetupUS = 8000000ULL;
+    static constexpr uint64_t PriorityPollUS = 250000ULL;
+    uint64_t linkSetupUntilUS;
+    uint64_t nextPriorityPollUS;
+    uint64_t nativePriorityUntilUS;
     uint64_t windowStartPackets;
     uint64_t windowStartUS;
     uint64_t lastPackets;
@@ -924,6 +929,7 @@ struct InfraRealtimeTracker {
     bool initialized;
 
     void reset() {
+        linkSetupUntilUS = nextPriorityPollUS = nativePriorityUntilUS = 0;
         windowStartPackets = 0;
         windowStartUS = 0;
         lastPackets = 0;
@@ -932,8 +938,19 @@ struct InfraRealtimeTracker {
         initialized = false;
     }
 
+    void noteLinkUp(uint64_t nowUS) {
+        linkSetupUntilUS = nowUS + LinkSetupUS;
+    }
+
+    void noteNativePriority(uint64_t nowUS, bool required) {
+        nextPriorityPollUS = nowUS + PriorityPollUS;
+        // Expire if the AWDL listener stops while the infrastructure link stays up.
+        nativePriorityUntilUS = required ? nowUS + 2 * PriorityPollUS : 0;
+    }
+
     bool isActive(uint64_t nowUS) const {
-        return initialized && nowUS < activeUntilUS;
+        return nowUS < linkSetupUntilUS || nowUS < nativePriorityUntilUS ||
+            (initialized && nowUS < activeUntilUS);
     }
 
     bool sample(uint64_t viVoPackets, uint64_t nowUS,
@@ -946,7 +963,7 @@ struct InfraRealtimeTracker {
             lastPackets = viVoPackets;
             lastSampleUS = nowUS;
             initialized = true;
-            return nowUS < activeUntilUS;
+            return isActive(nowUS);
         }
         const uint64_t deltaSinceStart = viVoPackets - windowStartPackets;
         const uint64_t dtWindowUS = nowUS - windowStartUS;
@@ -981,9 +998,11 @@ struct InfraRealtimeTracker {
         }
         lastPackets = viVoPackets;
         lastSampleUS = nowUS;
-        return nowUS < activeUntilUS;
+        return isActive(nowUS);
     }
 };
+
+InfraRealtimeTracker &infraRealtimeFor(const void *owner);
 
 struct SplitScanBurst {
     uint64_t startUS;

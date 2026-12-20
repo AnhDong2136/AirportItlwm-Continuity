@@ -3360,6 +3360,24 @@ uint64_t AirportItlwmAWDLInterface::peerGrantEnd(uint64_t now, const RadioState:
     return end < grant.endUS ? end : grant.endUS;
 }
 
+void AirportItlwmAWDLInterface::refreshInfraPriority()
+{
+    auto *owner = OSDynamicCast(AirportItlwm, getController());
+    if (!owner || !owner->fNetIf) return;
+    auto &rt = AirportWCL::infraRealtimeFor(owner->fNetIf);
+    uint64_t nowNS = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNS);
+    const uint64_t nowUS = nowNS / 1000ULL;
+    // IO80211 handles AirPlay over infrastructure before any VI/VO frames arrive.
+    if (nowUS >= rt.nextPriorityPollUS) {
+        auto *manager = AirportAWDLGetNativePeerManager(this);
+        rt.noteNativePriority(nowUS, manager && manager->metaCast("IO80211AWDLPeerManager") &&
+            AirportAWDLNativeInfraPriorityRequired(manager));
+    }
+    radio->awdlRadio.infraLinkSetup = nowUS < rt.linkSetupUntilUS;
+    radio->awdlRadio.nativeInfraPriority = nowUS < rt.nativePriorityUntilUS;
+}
+
 void AirportItlwmAWDLInterface::tick()
 {
     if (stopping || ticking) return;
@@ -3671,6 +3689,7 @@ void AirportItlwmAWDLInterface::tick()
                     uint16_t(ieee80211_chan2ieee(assocIC, assocIC->ic_bss->ni_chan)) : 0;
                 radio->awdlRadio.infraChannel = infraChan;
                 radio->awdlRadio.infraAssociated = true;
+                refreshInfraPriority();
                 const uint64_t viVoPackets =
                     assocIC->ic_wcl_tx_packets[2] + assocIC->ic_wcl_tx_packets[3] +
                     assocIC->ic_wcl_rx_packets[2] + assocIC->ic_wcl_rx_packets[3];
@@ -3706,7 +3725,9 @@ void AirportItlwmAWDLInterface::tick()
             }
             radio->awdlRadio.idleSingle5GSocial = social5GSlots < 2;
             const bool infraRealtimeIdle = infraAssociated && radio->awdlRadio.infraRealtimeActive;
-            const bool idleSchedule = infraRealtimeIdle ? (idleOrInfraSlots >= 8) : (zeroSlots >= 8);
+            // On rejoin the native fast discovery plan leaves only four home slots for DHCP.
+            const bool joining = radio->awdlRadio.infraLinkSetup && idleOrInfraSlots - zeroSlots >= 4;
+            const bool idleSchedule = infraRealtimeIdle ? (idleOrInfraSlots >= 8 || joining) : (zeroSlots >= 8);
             uint32_t idleMask = 0U;
             if (infraAssociated && !infraRealtimeIdle) idleMask |= RadioState::IdleBlockInfraNormal;
             if (!rxBAIdle) idleMask |= RadioState::IdleBlockRXBA;
@@ -4468,6 +4489,8 @@ void AirportItlwmAWDLInterface::tick()
         setProperty("RadioIdleBlockMask",
             uint64_t(AirportAWDL::idleBlockMaskOf(radio->awdlRadio)), 32);
         setProperty("InfraRealtimeActive", radio->awdlRadio.infraRealtimeActive);
+        setProperty("InfraLinkSetup", radio->awdlRadio.infraLinkSetup);
+        setProperty("NativeInfraPriority", radio->awdlRadio.nativeInfraPriority);
         setProperty("RealtimeSessionMask",
             uint64_t(AirportAWDL::realtimeSessionMaskOf(radio->awdlRadio)), 32);
         setProperty("RadioListenerPromiscuous", radio->awdlRadio.listenerPromisc);

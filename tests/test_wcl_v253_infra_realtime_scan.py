@@ -506,7 +506,39 @@ int main() {
     s.hal.bss.ni_rssi = 56;
     assert(s.setSCAN_CONTROL(&ctrl) == kIOReturnSuccess);
     assert(!s.scanPending && !(s.hal.ic.ic_flags & IEEE80211_F_BGSCAN));
-    assert(s.hal.drv.clearCalls == 1 && s.owner.scanDoneStatuses.back() == kIOReturnSuccess);
+    assert(s.hal.drv.abortCalls == 1 && s.hal.drv.clearCalls == 0);
+    assert(s.owner.scanDoneStatuses.back() == kIOReturnSuccess);
+
+    // A repeated link indication must not extend the DHCP window indefinitely.
+    s.handleWCLLink(false);
+    s.handleWCLLink(true);
+    auto &rt = AirportWCL::splitScanBurstFor(&s).realtime;
+    assert(rt.isActive(fakeClockUS));
+    fakeClockUS += 1000000ULL;
+    s.handleWCLLink(true);
+    auto initial = makeScanReq(sevenSweeps[0], 1);
+    assert(s.beginWCLScan(&initial) == kIOReturnSuccess);
+    assert(liveBgscanStarts == 3 && !(s.hal.ic.ic_flags & IEEE80211_F_BGSCAN));
+    s.completeWCLScan();
+    fakeClockUS += 7000000ULL;
+    assert(!rt.isActive(fakeClockUS));
+
+    // Native infrastructure priority covers AirPlay setup with no VI/VO delta.
+    rt.noteNativePriority(fakeClockUS, true);
+    assert(s.beginWCLScan(&initial) == kIOReturnSuccess);
+    assert(liveBgscanStarts == 3 && !(s.hal.ic.ic_flags & IEEE80211_F_BGSCAN));
+    s.completeWCLScan();
+    assert(rt.isActive(fakeClockUS + 499999));
+    assert(!rt.isActive(fakeClockUS + 500000));
+    rt.noteNativePriority(fakeClockUS, false);
+    assert(!rt.isActive(fakeClockUS));
+    assert(s.beginWCLScan(&initial) == kIOReturnSuccess);
+    assert(liveBgscanStarts == 4);
+    s.hal.ic.ic_flags &= ~IEEE80211_F_BGSCAN;
+    s.scanCompleted = true;
+    s.completeWCLScan();
+    rt.noteNativePriority(fakeClockUS, true);
+    rt.noteLinkUp(fakeClockUS);
 
     // 6. Leave / disconnect resets InfraRealtimeTracker and unassociated scans run live immediately!
     assert(s.leaveWCLNetwork() == kIOReturnSuccess);

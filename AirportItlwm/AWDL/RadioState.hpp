@@ -29,6 +29,8 @@ struct RadioState {
     uint64_t idleUnbinds, idleRebinds;
     uint32_t idleBlockMask;
     bool infraAssociated;
+    bool infraLinkSetup;
+    bool nativeInfraPriority;
     bool infraRealtimeActive;
     bool infraRealtimeSampled;
     bool idleSingle5GSocial;
@@ -71,6 +73,7 @@ struct RadioState {
     static constexpr uint64_t InfraRealtimeProbeLeadUS = 3000ULL;
     void clearInfraRealtime() {
         infraAssociated = false;
+        infraLinkSetup = nativeInfraPriority = false;
         infraRealtimeActive = false;
         infraRealtimeSampled = false;
         infraChannel = 0;
@@ -81,6 +84,7 @@ struct RadioState {
         infraRealtimeHoldUntilUS = 0;
     }
     bool updateInfraRealtime(uint64_t nowUS, uint64_t viVoPackets) {
+        const bool priority = infraLinkSetup || nativeInfraPriority;
         if (!infraRealtimeSampled || nowUS < infraRealtimeWindowStartUS || nowUS < infraRealtimeLastSampleUS) {
             infraRealtimeSampled = true;
             infraRealtimeWindowStartUS = nowUS;
@@ -88,8 +92,8 @@ struct RadioState {
             infraRealtimeLastPackets = viVoPackets;
             infraRealtimeWindowPackets = 0;
             infraRealtimeHoldUntilUS = 0;
-            infraRealtimeActive = false;
-            return false;
+            infraRealtimeActive = priority;
+            return infraRealtimeActive;
         }
         const uint64_t delta = viVoPackets >= infraRealtimeLastPackets ?
             (viVoPackets - infraRealtimeLastPackets) : 0ULL;
@@ -119,7 +123,7 @@ struct RadioState {
             infraRealtimeWindowStartUS = nowUS;
             infraRealtimeWindowPackets = scaledDelta;
         }
-        infraRealtimeActive = infraRealtimeHoldUntilUS && nowUS < infraRealtimeHoldUntilUS;
+        infraRealtimeActive = priority || nowUS < infraRealtimeHoldUntilUS;
         return infraRealtimeActive;
     }
     void clearRealtimeState() {

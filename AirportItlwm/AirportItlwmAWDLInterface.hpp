@@ -161,6 +161,7 @@ public:
 private:
     friend struct AirportAWDL::Detail::InterfaceAccess;
     friend struct AirportWCL::Detail::AWDLAccess;
+    void refreshInfraPriority();
     enum class Request {
         getSSID,
         getCHANNEL,

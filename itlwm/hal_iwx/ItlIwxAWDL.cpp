@@ -1109,6 +1109,7 @@ void ItlIwx::resetAWDLRadio()
     awdlRadio.parkStartUS = 0;
     awdlRadio.idleEligibleSinceUS = 0;
     awdlRadio.lastIdleProbeUS = 0;
+    awdlRadio.clearInfraRealtime();
     awdlRadio.channel = 0;
     awdlRadio.widthMHz = 0;
     awdlRadio.listener = awdlRadio.listenerPromisc = awdlRadio.listenerFilterKnown = false;
