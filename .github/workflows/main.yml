@@ -17,7 +17,7 @@ concurrency:
 jobs:
   test:
     name: Unit & Sanitizer Suites
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Install MacKernelSDK
@@ -31,7 +31,7 @@ jobs:
 
   build:
     name: Sequoia Suite (${{ matrix.configuration }})
-    runs-on: macos-15
+    runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
