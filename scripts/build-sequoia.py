@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,12 +78,20 @@ def main():
     objects.mkdir(parents=True, exist_ok=True)
     logs.mkdir(exist_ok=True)
 
-    def run(command, name):
-        with (logs / (name + ".log")).open("w") as log:
+    def run(command, name, label=None):
+        log_path = logs / (name + ".log")
+        with log_path.open("w") as log:
             result = subprocess.run(list(map(str, command)), cwd=ROOT,
                                     stdout=log, stderr=subprocess.STDOUT)
         if result.returncode:
-            raise RuntimeError("Failed: " + str(logs / (name + ".log")))
+            header = f"\n=== BUILD FAILED: {label or name} ({log_path}) ==="
+            print(header, file=sys.stderr, flush=True)
+            try:
+                content = log_path.read_text(errors="replace")
+            except OSError as exc:
+                content = f"<unable to read log: {exc}>"
+            print(content, file=sys.stderr, flush=True)
+            raise RuntimeError("Failed: " + str(log_path))
 
     firmware = objects / "FwBinary.cpp"
     run(["python3", ROOT / "scripts/zlib_compress_fw.py", firmware,
@@ -125,7 +134,7 @@ __private_extern__ int _kext_apple_cc = __APPLE_CC__;
     def compile_one(item):
         index, source = item
         obj = objects / (str(index) + ".o")
-        run([compiler, *flags, "-c", source, "-o", obj], "compile-" + str(index))
+        run([compiler, *flags, "-c", source, "-o", obj], "compile-" + str(index), label=str(source.relative_to(ROOT)) if source.is_relative_to(ROOT) else source.name)
         print(f"[{index + 1}/{len(sources)}] {source.name}", flush=True)
         return obj
 
