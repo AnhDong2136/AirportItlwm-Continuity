@@ -941,7 +941,10 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
     
     wh = mtod(m, struct ieee80211_frame *);
     ni = ieee80211_find_rxnode(ic, wh);
-    if ((rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
+    // Non-MQ cards (8000-series AC 8260/8265) reorder A-MPDUs in net80211's ieee80211_input_ba();
+    // running iwm_ccmp_decap() before BA reorder miscounts retransmits as CCMP replays/inputErrors,
+    // while ieee80211_input_hwdecrypt() checks ExtIV & PN (including 11w mgmt) after BA reorder.
+    if (sc->sc_mqrx_supported && (rxi->rxi_flags & IEEE80211_RXI_HWDEC) &&
         iwm_ccmp_decap(sc, m, ni, rxi) != 0) {
         if (ifp->netStat)
             ifp->netStat->inputErrors++;
