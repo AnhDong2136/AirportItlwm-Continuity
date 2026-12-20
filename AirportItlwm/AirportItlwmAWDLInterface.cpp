@@ -4653,14 +4653,20 @@ IO80211VirtualInterface *AirportItlwm::createVirtualInterface(ether_addr *mac, u
 
 SInt32 AirportItlwm::enableVirtualInterface(IO80211VirtualInterface *interface)
 {
-    auto awdl = OSDynamicCast(AirportItlwmAWDLInterface, interface);
-    return awdl ? awdl->setInterfaceEnable(true) : IO80211Controller::enableVirtualInterface(interface);
+    if (auto awdl = OSDynamicCast(AirportItlwmAWDLInterface, interface))
+        return awdl->setInterfaceEnable(true);
+    if (auto iwmAwdl = OSDynamicCast(AirportItlwmIwmAWDLInterface, interface))
+        return iwmAwdl->setInterfaceEnable(true);
+    return IO80211Controller::enableVirtualInterface(interface);
 }
 
 SInt32 AirportItlwm::disableVirtualInterface(IO80211VirtualInterface *interface)
 {
-    auto awdl = OSDynamicCast(AirportItlwmAWDLInterface, interface);
-    return awdl ? awdl->setInterfaceEnable(false) : IO80211Controller::disableVirtualInterface(interface);
+    if (auto awdl = OSDynamicCast(AirportItlwmAWDLInterface, interface))
+        return awdl->setInterfaceEnable(false);
+    if (auto iwmAwdl = OSDynamicCast(AirportItlwmIwmAWDLInterface, interface))
+        return iwmAwdl->setInterfaceEnable(false);
+    return IO80211Controller::disableVirtualInterface(interface);
 }
 
 bool AirportItlwm::startAWDLInterface()

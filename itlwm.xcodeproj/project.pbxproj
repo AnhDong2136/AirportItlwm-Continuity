@@ -22,6 +22,8 @@
 
 /* Begin PBXBuildFile section */
 		A1D200000000000000000002 /* AirportItlwmAWDLInterface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1D200000000000000000001 /* AirportItlwmAWDLInterface.cpp */; };
+		A1D300000000000000000002 /* iwm_awdl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1D300000000000000000001 /* iwm_awdl.cpp */; };
+		A1D400000000000000000002 /* AirportItlwmIwmAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1D400000000000000000001 /* AirportItlwmIwmAWDL.cpp */; };
 		A1D10000000000000000000B /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1D100000000000000000001 /* ItlIwxAWDL.cpp */; };
 		A1D10000000000000000000A /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1D100000000000000000001 /* ItlIwxAWDL.cpp */; };
 		A1D100000000000000000009 /* ItlIwxAWDL.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1D100000000000000000001 /* ItlIwxAWDL.cpp */; };
@@ -1073,6 +1075,8 @@
 
 /* Begin PBXFileReference section */
 		A1D200000000000000000001 /* AirportItlwmAWDLInterface.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmAWDLInterface.cpp; sourceTree = "<group>"; };
+		A1D300000000000000000001 /* iwm_awdl.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = iwm_awdl.cpp; sourceTree = "<group>"; };
+		A1D400000000000000000001 /* AirportItlwmIwmAWDL.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwmIwmAWDL.cpp; sourceTree = "<group>"; };
 		A1D100000000000000000001 /* ItlIwxAWDL.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ItlIwxAWDL.cpp; sourceTree = "<group>"; };
 		A112F5371BD949CD8CA19D89 /* WCL.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AirportItlwm/WCL/WCL.cpp; sourceTree = SOURCE_ROOT; };
 		024A07AC23FCBC3C009FBA6C /* itlwm.kext */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = itlwm.kext; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1681,6 +1685,7 @@
 				F883EC1F266F43F200EA018C /* AirportItlwm-Monterey-Info.plist */,
 				F8A028202A4A7DDC00C6DE90 /* AirportItlwmV2.cpp */,
 				A1D200000000000000000001 /* AirportItlwmAWDLInterface.cpp */,
+				A1D400000000000000000001 /* AirportItlwmIwmAWDL.cpp */,
 				F8A028212A4A7DDC00C6DE90 /* AirportItlwmV2.hpp */,
 				F8A0282D2A4A7E0400C6DE90 /* AirportItlwmEthernetInterface.cpp */,
 				F8A0282E2A4A7E0400C6DE90 /* AirportItlwmEthernetInterface.hpp */,
@@ -1725,6 +1730,7 @@
 				024A08D523FCF4D7009FBA6C /* scan.cpp */,
 				F837C91C2724577F00B2C499 /* coex.cpp */,
 				F8AF3A2F24F9F35B008911C1 /* ItlIwm.cpp */,
+				A1D300000000000000000001 /* iwm_awdl.cpp */,
 				F8AF3A3024F9F35B008911C1 /* ItlIwm.hpp */,
 				A5DD111326D93B5F00BA01EF /* rs.cpp */,
 				A5DD111426D93B5F00BA01EF /* rs.h */,
@@ -3378,6 +3384,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1D200000000000000000002 /* AirportItlwmAWDLInterface.cpp in Sources */,
+				A1D300000000000000000002 /* iwm_awdl.cpp in Sources */,
+				A1D400000000000000000002 /* AirportItlwmIwmAWDL.cpp in Sources */,
 				A7D000012026100700000001 /* ItlDma.cpp in Sources */,
 				F8D94CA62B9ABFE20081A3C4 /* rs.cpp in Sources */,
 				F8D94CA72B9ABFE20081A3C4 /* _mbuf.cpp in Sources */,

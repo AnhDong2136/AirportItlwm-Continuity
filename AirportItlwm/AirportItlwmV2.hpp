@@ -34,6 +34,7 @@
 #include "AirportItlwmEthernetInterface.hpp"
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
 #include "AirportItlwmAWDLInterface.hpp"
+#include "AirportItlwmIwmAWDL.hpp"
 #endif
 
 enum
@@ -86,6 +87,8 @@ public:
     SInt32 disableVirtualInterface(IO80211VirtualInterface *) override;
     bool startAWDLInterface();
     void stopAWDLInterface();
+    bool startIwmAWDLInterface();
+    void stopIwmAWDLInterface();
     bool startLLWInterface();
     void stopLLWInterface();
     bool scheduleLLWRegistration();
@@ -93,6 +96,7 @@ public:
     static void completeLLWRegistrationCall(thread_call_param_t, thread_call_param_t);
     void completeLLWRegistration();
     AirportItlwmAWDLInterface *awdlInterface;
+    AirportItlwmIwmAWDLInterface *iwmAWDLInterface;
     AirportItlwmEthernetInterface *awdlBSD;
     bool creatingAWDL, awdlStarted, awdlAttached;
     AirportItlwmLLWInterface *llwInterface;

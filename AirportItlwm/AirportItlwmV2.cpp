@@ -476,6 +476,9 @@ bool AirportItlwm::start(IOService *provider)
             setProperty("LLWInterfaceAttached", startLLWInterface());
             if (awdlBSD) awdlBSD->registerService();
         }
+    } else if (OSDynamicCast(ItlIwm, fHalService) && itlAWDLBuildAllowed()) {
+        const bool awdlOk = startIwmAWDLInterface();
+        setProperty("IwmAWDLInterfaceAttached", awdlOk);
     }
 #endif
     return true;
@@ -488,6 +491,7 @@ void AirportItlwm::stop(IOService *provider)
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
     stopLLWInterface();
     stopAWDLInterface();
+    stopIwmAWDLInterface();
 #endif
 #ifdef AIRPORT_WCL
     if (fNetIf)
@@ -619,7 +623,9 @@ IONetworkInterface *AirportItlwm::createInterface()
         return NULL;
     IO80211SkywalkInterface *skywalk = fNetIf;
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
-    if (creatingAWDL) skywalk = awdlInterface;
+    if (creatingAWDL)
+        skywalk = awdlInterface ? static_cast<IO80211SkywalkInterface *>(awdlInterface)
+                                : static_cast<IO80211SkywalkInterface *>(iwmAWDLInterface);
     else if (creatingLLW) skywalk = llwInterface;
 #endif
     if (!netif->initWithSkywalkInterfaceAndProvider(this, skywalk)) {
@@ -801,7 +807,9 @@ IOReturn AirportItlwm::outputStart(IONetworkInterface *interface, IOOptionBits o
 {
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
     if (interface == awdlBSD) {
-        return awdlInterface ? awdlInterface->submitOutputPackets(false) : kIOReturnNoResources;
+        if (awdlInterface)
+            return awdlInterface->submitOutputPackets(false);
+        return iwmAWDLInterface ? iwmAWDLInterface->submitOutputPackets() : kIOReturnNoResources;
     }
     if (interface == llwBSD) {
         return awdlInterface ? awdlInterface->submitOutputPackets(true) : kIOReturnNoResources;
@@ -1120,7 +1128,8 @@ getCARD_CAPABILITIES(OSObject *object,
         cd->capabilities[3] |= 0x20;
 #if __IO80211_TARGET == __MAC_15_2
     // CHANNELS_INFO supplies the current restrictions on autonomous AWDL transmission.
-    if (OSDynamicCast(ItlIwx, fHalService)) {
+    if (OSDynamicCast(ItlIwx, fHalService) ||
+        (OSDynamicCast(ItlIwm, fHalService) && itlAWDLBuildAllowed())) {
         cd->capabilities[7] |= 0x80;
         // Apple80211Scan uses the WCL SSID list instead of legacy multi-scan.
         cd->capabilities[9] |= 0x02;
@@ -1235,6 +1244,8 @@ setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
             memcpy(geo_location_cc, data->cc, sizeof(geo_location_cc));
         if (auto *iwx = OSDynamicCast(ItlIwx, fHalService))
             iwx->requestHostRegulatoryCountry(reinterpret_cast<const char *>(data->cc));
+        if (iwmAWDLInterface)
+            iwmAWDLInterface->noteCountryCode(reinterpret_cast<const char *>(data->cc));
         if (geoChanged && fNetIf)
             static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->handleWCLEvent(
                 IEEE80211_EVT_COUNTRY_CODE_UPDATE, nullptr);

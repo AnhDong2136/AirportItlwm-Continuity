@@ -37,6 +37,7 @@ class ItlIwm : public ItlHalService, ItlDriverInfo, ItlDriverController {
     OSDeclareDefaultStructors(ItlIwm)
     
 public:
+    friend class AirportItlwmIwmAWDLInterface;
     //kext
     void free() override;
     virtual bool attach(IOPCIDevice *device) override;
