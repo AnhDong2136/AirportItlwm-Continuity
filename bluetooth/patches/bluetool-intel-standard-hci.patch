@@ -32,7 +32,7 @@
  static bool shouldPatchBoardId = false;
  static bool shouldPatchAddress = false;
  static bool shouldPatchNvramCheck = false;
-@@ -175,27 +193,99 @@
+@@ -175,27 +193,100 @@
  
  #pragma mark - Kernel patching code
  
@@ -72,7 +72,8 @@
 +
 +static bool patchBluetoothdPage(uint8_t *data, size_t size, const char *path) {
 +    bool patched = false;
-+    if (getKernelVersion() == KernelVersion::Sequoia && getKernelMinorVersion() == 6) {
++    if (getKernelVersion() == KernelVersion::Sequoia && getKernelMinorVersion() == 6 &&
++        !checkKernelArgument("-btlelegacy42")) {
 +        if (IntelStandardHCI::apply(data, size)) {
 +            SYSLOG(MODULE_SHORT, "9462 24H32 standard LE advertising, scanning and connection policies applied");
 +            patched = true;
@@ -140,7 +141,7 @@
  #pragma mark - Patched functions
  
  static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_object_offset_t page_offset, const void *data, int *validated_p, int *tainted_p, int *nx_p) {
-@@ -210,16 +300,9 @@
+@@ -210,16 +301,9 @@
                  searchAndPatch(data, PAGE_SIZE, path, boardIdsWithUSBBluetooth[0], kBoardIdSize, BaseDeviceInfo::get().boardIdentifier, kBoardIdSize);
          }
          else if (strcmp(path + dirLength, "bluetoothd") == 0) {
@@ -160,7 +161,7 @@
          }
      }
  }
-@@ -252,8 +335,17 @@
+@@ -252,8 +336,19 @@
          if (getKernelVersion() <= KernelVersion::Sonoma)
              shouldPatchNvramCheck = checkKernelArgument("-btlfxnvramcheck");
          KernelPatcher::RouteRequest csRoute = KernelPatcher::RouteRequest("_cs_validate_page", patched_cs_validate_page, orig_cs_validate);
@@ -170,11 +171,13 @@
 +            patcher.clearError();
 +            return;
 +        }
-+        if (getKernelVersion() >= KernelVersion::Sequoia) {
++        if (getKernelVersion() >= KernelVersion::Sequoia && !checkKernelArgument("-btlelegacy42")) {
 +            const bool enablePrivacy = getKernelVersion() == KernelVersion::Sequoia &&
 +                getKernelMinorVersion() == 6;
 +            if (!IntelPrivacyInstaller::start(patcher, patchBluetoothdCowPage, enablePrivacy))
 +                SYSLOG(MODULE_SHORT, "bluetoothd cow installer unavailable");
++        } else if (getKernelVersion() >= KernelVersion::Sequoia) {
++            SYSLOG(MODULE_SHORT, "-btlelegacy42 detected; deferring extended adv & cow hooks to BTLEAdvFixup");
 +        }
      });
  }
