@@ -3605,6 +3605,7 @@ iwm_init(struct _ifnet *ifp)
     int err, generation;
     
     //    rw_assert_wrlock(&sc->ioctl_rwl);
+    sc->sc_fw_err = false;
     sc->agg_tid_disable = 0xffff;
     sc->agg_queue_mask = 0;
     memset(sc->sc_tx_ba, 0, sizeof(sc->sc_tx_ba));
@@ -3819,6 +3820,7 @@ iwm_stop(struct _ifnet *ifp)
     sc->sc_flags &= ~IWM_FLAG_TE_ACTIVE;
     sc->sc_flags &= ~IWM_FLAG_HW_ERR;
     sc->sc_flags &= ~IWM_FLAG_SHUTDOWN;
+    sc->sc_fw_err = false;
 
     sc->sc_rx_ba_sessions = 0;
     sc->ba_rx.start_tidmask = 0;
@@ -4309,6 +4311,8 @@ iwm_intr(OSObject *arg, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
+        sc->sc_fw_err = true;
+        ++sc->sc_awdl.fw_errors;
         if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         rv = 1;
@@ -4421,6 +4425,8 @@ iwm_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
+        sc->sc_fw_err = true;
+        ++sc->sc_awdl.fw_errors;
         if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         return 1;

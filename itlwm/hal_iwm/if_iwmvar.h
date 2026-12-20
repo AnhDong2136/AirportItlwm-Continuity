@@ -691,6 +691,7 @@ struct iwm_softc {
 	 * don't have the luxury of waiting for quiescense.
 	 */
 	int sc_generation;
+	bool sc_fw_err;
 
 //	struct rwlock ioctl_rwl;
 
