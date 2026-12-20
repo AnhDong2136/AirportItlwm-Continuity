@@ -10,6 +10,7 @@
 #include <AWDLFrameParser.hpp>
 #include <AWDLDataPayload.hpp>
 #include <AWDLElection.hpp>
+#include <AWDLPeerProbe.hpp>
 #include <ItlIwmHelpers.hpp>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -1292,10 +1293,10 @@ bool AirportItlwm::startIwmAWDLInterface()
     mac.octet[0] = (mac.octet[0] & 0xfc) | 2;
     mac.octet[5] ^= 0x80;
 
+    IOSkywalkEthernetInterface::RegistrationInfo info = {};
     iwmAWDLInterface = new AirportItlwmIwmAWDLInterface;
     if (!iwmAWDLInterface || !iwmAWDLInterface->init(this, &mac, APPLE80211_VIF_AWDL, "awdl"))
         goto fail;
-    IOSkywalkEthernetInterface::RegistrationInfo info = {};
     if (!iwmAWDLInterface->attach(this))
         goto fail;
     awdlAttached = attachInterface(iwmAWDLInterface, this);
