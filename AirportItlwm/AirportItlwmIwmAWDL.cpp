@@ -4,6 +4,7 @@
 
 #include "AirportItlwmV2.hpp"
 #include "AirportItlwmEthernetInterface.hpp"
+#include "Airport/macOS15/IO80211ManagementBuffer.h"
 #include "ItlIwm.hpp"
 #include <AWDLFrameBuilder.hpp>
 #include <AWDLFrameParser.hpp>
@@ -131,7 +132,8 @@ int itlAWDLNoteCardStreams(const struct ieee80211com *ic)
 {
     if (!ic)
         return 1;
-    return (ic->ic_txstream >= 2) ? 2 : 1;
+    // OpenBSD net80211 advertises 2-stream HT MCS rates in ic_sup_mcs[1].
+    return (ic->ic_sup_mcs[1] != 0) ? 2 : 1;
 }
 
 static AirportItlwmIwmAWDLInterface *iwmAWDLFromOwner(IOEthernetController *owner)
@@ -1050,10 +1052,9 @@ IOReturn AirportItlwmIwmAWDLInterface::setAWDL_ELECTION_PARAMS(apple80211_awdl_e
     return kIOReturnSuccess;
 }
 
-IOReturn AirportItlwmIwmAWDLInterface::getAWDL_DEVICE_CAPABILITIES(apple80211_awdl_device_capabilities *d)
+IOReturn AirportItlwmIwmAWDLInterface::getAWDL_DEVICE_CAPABILITIES(apple80211_awdl_device_capabilities *)
 {
-    if (!d) return kIOReturnBadArgument;
-    *d = {}; d->version = APPLE80211_VERSION; return kIOReturnSuccess;
+    return kIOReturnUnsupported;
 }
 
 IOReturn AirportItlwmIwmAWDLInterface::getAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *d)
@@ -1082,10 +1083,9 @@ IOReturn AirportItlwmIwmAWDLInterface::setAWDL_MIN_RATE(apple80211_awdl_min_rate
     return kIOReturnSuccess;
 }
 
-IOReturn AirportItlwmIwmAWDLInterface::getAWDL_ENCRYPTION_TYPE(apple80211_encrypt *d)
+IOReturn AirportItlwmIwmAWDLInterface::getAWDL_ENCRYPTION_TYPE(apple80211_encrypt *)
 {
-    if (!d) return kIOReturnBadArgument;
-    *d = {}; d->version = APPLE80211_VERSION; return kIOReturnSuccess;
+    return kIOReturnUnsupported;
 }
 
 IOReturn AirportItlwmIwmAWDLInterface::setAWDL_ENCRYPTION_TYPE(apple80211_encrypt *)
@@ -1108,16 +1108,14 @@ IOReturn AirportItlwmIwmAWDLInterface::setAWDL_TXCAL_PERIOD(apple80211_awdl_txca
     return d ? kIOReturnSuccess : kIOReturnBadArgument;
 }
 
-IOReturn AirportItlwmIwmAWDLInterface::getAWDL_DEV_STATS(apple80211_awdl_dev_stats *d)
+IOReturn AirportItlwmIwmAWDLInterface::getAWDL_DEV_STATS(apple80211_awdl_dev_stats *)
 {
-    if (!d) return kIOReturnBadArgument;
-    *d = {}; return kIOReturnSuccess;
+    return kIOReturnUnsupported;
 }
 
-IOReturn AirportItlwmIwmAWDLInterface::getAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config *d)
+IOReturn AirportItlwmIwmAWDLInterface::getAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config *)
 {
-    if (!d) return kIOReturnBadArgument;
-    *d = {}; return kIOReturnSuccess;
+    return kIOReturnUnsupported;
 }
 
 IOReturn AirportItlwmIwmAWDLInterface::setAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config *)
@@ -1130,10 +1128,9 @@ IOReturn AirportItlwmIwmAWDLInterface::setAWDL_DFSP_UCSA_CONFIG(apple80211_awdl_
     return kIOReturnSuccess;
 }
 
-IOReturn AirportItlwmIwmAWDLInterface::getAWDL_CCA(apple80211_awdl_cca *d)
+IOReturn AirportItlwmIwmAWDLInterface::getAWDL_CCA(apple80211_awdl_cca *)
 {
-    if (!d) return kIOReturnBadArgument;
-    *d = {}; return kIOReturnSuccess;
+    return kIOReturnUnsupported;
 }
 
 IOReturn AirportItlwmIwmAWDLInterface::getAWDL_AF_SECONDARY_PAYLOAD_CAPABILITIES(apple80211_awdl_cap *d)

@@ -11,6 +11,7 @@
 #include "AWDL/ServiceMerge.hpp"
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOLocks.h>
+#include <sys/kpi_mbuf.h>
 
 class ItlIwm;
 class AirportItlwmEthernetInterface;
@@ -181,7 +182,7 @@ private:
     uint32_t txDroppedCount;
     uint64_t lastPeerNotifyUS;
 
-    AirportAWDL::ServiceMerge serviceMerge;
+    AirportAWDL::ServiceMergeCache serviceMerge;
 
     // Simple FIFO of Ethernet packets pulled from awdl0 if_snd
     TxSlot txRing[kTxRingCapacity];
