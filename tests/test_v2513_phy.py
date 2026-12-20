@@ -339,6 +339,8 @@ struct AirportItlwm {{
     char geo_location_cc[3] = {{}};
     ItlIwx *fHalService = nullptr;
     AirportItlwmSkywalkInterface *fNetIf = nullptr;
+    struct IwmAWDLStub {{ void noteCountryCode(const char *) {{}} }};
+    IwmAWDLStub *iwmAWDLInterface = nullptr;
     IOReturn setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data);
 }};
 

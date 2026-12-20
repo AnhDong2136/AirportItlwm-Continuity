@@ -473,6 +473,8 @@ struct AirportItlwm {
     IONetworkInterface *llwBSD = &llwIf;
     AWDLStub awdl;
     AWDLStub *awdlInterface = &awdl;
+    struct IwmAWDLStub { IOReturn submitOutputPackets() { return kIOReturnSuccess; } };
+    IwmAWDLStub *iwmAWDLInterface = nullptr;
 
     AirportItlwm() { hal.com.sc_ic.ic_ac.ac_if.iface = &en1BSD; }
     void freePacket(mbuf_t m) { m->type = MBUF_TYPE_FREE; }

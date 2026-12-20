@@ -1300,6 +1300,8 @@ struct AirportItlwm {
     IONetworkInterface *llwBSD = &llwIf;
     AWDLInterfaceStub awdl;
     AWDLInterfaceStub *awdlInterface = &awdl;
+    struct IwmAWDLInterfaceStub { IOReturn submitOutputPackets() { return kIOReturnSuccess; } };
+    IwmAWDLInterfaceStub *iwmAWDLInterface = nullptr;
 
     void freePacket(mbuf_t m) { m->type = MBUF_TYPE_FREE; }
     UInt32 enqueuePacket(mbuf_t m);

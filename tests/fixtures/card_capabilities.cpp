@@ -5,6 +5,7 @@
 #define __MAC_15_2 150200
 #define __IO80211_TARGET __MAC_15_2
 #define OSDynamicCast(type, value) ((value)->iwx ? (value) : nullptr)
+static inline bool itlAWDLBuildAllowed() { return false; }
 // CAPABILITY DECLARATIONS
 using IOReturn = int;
 constexpr int kIOReturnSuccess = 0, APPLE80211_VERSION = 1;
