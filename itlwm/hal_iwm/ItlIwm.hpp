@@ -437,6 +437,31 @@ public:
     static void    iwm_init_task(void *);
     int    iwm_activate(struct iwm_softc *, int);
     int    iwm_resume(struct iwm_softc *);
+    // AWDL coex (hal_iwm/iwm_awdl.cpp, strictly gated behind -iwmawdltest)
+    void   iwm_awdl_init_flags(struct iwm_softc *);
+    void   iwm_awdl_on_hw_up(struct iwm_softc *);
+    void   iwm_awdl_on_stop(struct iwm_softc *);
+    static void iwm_awdl_timeout(void *);
+    void   iwm_awdl_tick(struct iwm_softc *);
+    bool   iwm_awdl_rx_observe(struct iwm_softc *, mbuf_t, int, int);
+    void   iwm_awdl_time_event_notif(struct iwm_softc *, uint32_t, uint32_t, uint32_t status = 1U);
+    int    iwm_awdl_setup_context(struct iwm_softc *, uint8_t);
+    int    iwm_awdl_send_mac_ctxt(struct iwm_softc *, uint32_t);
+    int    iwm_awdl_send_listener_mac(struct iwm_softc *, uint32_t);
+    void   iwm_awdl_sync_quota(struct iwm_softc *, bool, bool high = false);
+    void   iwm_awdl_pause_for_sta(struct iwm_softc *, uint64_t);
+    void   iwm_awdl_note_sta_bmiss(struct iwm_softc *, uint32_t);
+    void   iwm_awdl_teardown_context(struct iwm_softc *);
+    int    iwm_awdl_phy_ctxt(struct iwm_softc *, struct iwm_phy_ctxt *, uint8_t, uint32_t, bool);
+    int    iwm_awdl_start_listen_te(struct iwm_softc *, uint32_t);
+    void   iwm_awdl_stop_listen_te(struct iwm_softc *);
+    int    iwm_awdl_tx_frame(struct iwm_softc *, mbuf_t, uint8_t, bool useDataRate = true);
+    void   iwm_awdl_drain_tx(struct iwm_softc *, uint64_t, bool);
+    void   iwm_awdl_kick_reply_te(struct iwm_softc *, uint64_t, bool isData = false);
+    void   iwm_awdl_update_election(struct iwm_softc *, uint64_t);
+    void   iwm_awdl_tx_complete(struct iwm_softc *, bool, int, bool);
+    void   iwm_awdl_on_tx_done(struct iwm_softc *);
+    void   iwm_awdl_publish_diag(struct iwm_softc *);
     
     
     

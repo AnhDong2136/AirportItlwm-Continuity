@@ -962,6 +962,9 @@ iwm_scan(struct iwm_softc *sc)
         }
     }
     
+    if (sc->sc_awdl.te_active)
+        iwm_awdl_stop_listen_te(sc);
+    
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_UMAC_SCAN))
         err = iwm_umac_scan(sc, 0);
     else
@@ -1009,6 +1012,9 @@ iwm_bgscan(struct ieee80211com *ic)
     
     if (sc->sc_flags & IWM_FLAG_SCANNING)
         return 0;
+    
+    if (sc->sc_awdl.te_active)
+        that->iwm_awdl_stop_listen_te(sc);
     
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_UMAC_SCAN))
         err = that->iwm_umac_scan(sc, 1);

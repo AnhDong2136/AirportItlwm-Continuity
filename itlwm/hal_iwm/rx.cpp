@@ -120,6 +120,7 @@
  */
 
 #include "ItlIwm.hpp"
+#include <ItlIwmHelpers.hpp>
 #include <net80211/ieee80211_priv.h>
 
 void ItlIwm::
@@ -378,6 +379,11 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             return;
         }
     } else if (len < sizeof(struct ieee80211_frame)) {
+        if (sc->sc_awdl.enabled &&
+            ItlIwmAC8260::isAwdlPromiscControlShort((const uint8_t *)pktdata + sizeof(*rx_res), len)) {
+            mbuf_freem(m);
+            return;
+        }
         ic->ic_stats.is_rx_tooshort++;
         IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
@@ -407,6 +413,15 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
     
+    if (sc->sc_awdl.enabled &&
+        ItlIwmAC8260::isAwdlPromiscForeignProtected(
+            mtod(m, const uint8_t *), len,
+            ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != NULL,
+            ic->ic_bss ? ic->ic_bss->ni_bssid : NULL,
+            ic->ic_myaddr)) {
+        mbuf_freem(m);
+        return;
+    }
     if (iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi)) {
         mbuf_freem(m);
         return;
@@ -854,6 +869,11 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             return;
         }
     } else if (len < sizeof(struct ieee80211_frame)) {
+        if (sc->sc_awdl.enabled &&
+            ItlIwmAC8260::isAwdlPromiscControlShort((const uint8_t *)pktdata + sizeof(*desc), len)) {
+            mbuf_freem(m);
+            return;
+        }
         ic->ic_stats.is_rx_tooshort++;
         IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
@@ -1296,16 +1316,19 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 
             case IWM_TIME_EVENT_NOTIFICATION: {
                 struct iwm_time_event_notif *notif;
-                uint32_t action, status;
+                uint32_t action, uid, status;
                 SYNC_RESP_STRUCT(notif, pkt, struct iwm_time_event_notif *);
                 
-                if (sc->sc_time_event_uid != le32toh(notif->unique_id))
-                    break;
+                uid = le32toh(notif->unique_id);
                 action = le32toh(notif->action);
                 status = le32toh(notif->status);
-                if ((action & IWM_TE_V2_NOTIF_HOST_EVENT_END) ||
-                    ((action & IWM_TE_V2_NOTIF_HOST_EVENT_START) && status == 0))
-                    sc->sc_flags &= ~IWM_FLAG_TE_ACTIVE;
+                if (sc->sc_time_event_uid == uid) {
+                    if ((action & IWM_TE_V2_NOTIF_HOST_EVENT_END) ||
+                        ((action & IWM_TE_V2_NOTIF_HOST_EVENT_START) && status == 0))
+                        sc->sc_flags &= ~IWM_FLAG_TE_ACTIVE;
+                } else if (sc->sc_awdl.enabled) {
+                    iwm_awdl_time_event_notif(sc, uid, action, status);
+                }
                 break;
             }
                 

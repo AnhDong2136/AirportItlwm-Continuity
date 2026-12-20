@@ -120,6 +120,7 @@
  */
 
 #include "ItlIwm.hpp"
+#include <ItlIwmHelpers.hpp>
 #include <net/ethernet.h>
 #include <IOKit/IOCommandGate.h>
 #include <net80211/ieee80211_priv.h>
@@ -940,6 +941,10 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
         chanidx = ieee80211_chan2ieee(ic, ic->ic_ibss_chan);
     
     wh = mtod(m, struct ieee80211_frame *);
+    if (sc->sc_awdl.enabled &&
+        iwm_awdl_rx_observe(sc, m, chanidx, rxi->rxi_rssi + IWM_MIN_DBM)) {
+        return;
+    }
     ni = ieee80211_find_rxnode(ic, wh);
     // Non-MQ cards (8000-series AC 8260/8265) reorder A-MPDUs in net80211's ieee80211_input_ba();
     // running iwm_ccmp_decap() before BA reorder miscounts retransmits as CCMP replays/inputErrors,
@@ -1124,6 +1129,8 @@ iwm_ampdu_txq_advance(struct iwm_softc *sc, struct iwm_tx_ring *ring, int idx)
         }
         ring->tail = (ring->tail + 1) % IWM_TX_RING_COUNT;
     }
+    if (awdlCompleted)
+        iwm_awdl_on_tx_done(sc);
 }
 
 void ItlIwm::
@@ -1352,6 +1359,7 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
     struct iwm_tx_ring *ring = &sc->txq[qid];
     u8 skb_freed = 0;
     u8 lq_color;
+    bool awdlCompleted = false;
     
     if (!iwm_txq_advance_valid(ring, idx))
         return;
@@ -1362,6 +1370,21 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
         bool flushed = false;
         if (txd->m != NULL) {
             skb_freed++;
+            const bool isLast = ((ring->tail + 1) % IWM_TX_RING_COUNT) == idx;
+            const bool acked = !isLast ||
+                               (status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_SUCCESS ||
+                               (status & IWM_TX_STATUS_MSK) == IWM_TX_STATUS_DIRECT_DONE;
+            if (sc->sc_awdl.enabled &&
+                (qid == IWM_DQA_P2P_DEVICE_QUEUE || qid == IWM_AUX_QUEUE) &&
+                txd->in == NULL) {
+                iwm_awdl_tx_complete(sc, acked, ring->tail, isLast);
+                iwm_reset_sched(sc, ring->qid, ring->tail, IWM_AWDL_STA_ID);
+                iwm_txd_done(sc, txd);
+                ring->queued--;
+                ring->tail = (ring->tail + 1) % IWM_TX_RING_COUNT;
+                awdlCompleted = true;
+                continue;
+            }
 
             memset(&info->status, 0, sizeof(info->status));
             info->flags &= ~(IEEE80211_TX_STAT_ACK | IEEE80211_TX_STAT_TX_FILTERED);
@@ -1436,6 +1459,8 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
         }
         ring->tail = (ring->tail + 1) % IWM_TX_RING_COUNT;
     }
+    if (awdlCompleted)
+        iwm_awdl_on_tx_done(sc);
 }
 
 void ItlIwm::
@@ -1556,7 +1581,9 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
 
     ssn = iwm_get_scd_ssn(tx_resp);
     iwm_rx_tx_cmd_single(sc, tx_resp, qid, IWM_AGG_SSN_TO_TXQ_IDX(ssn));
-    if (qid >= IWM_FIRST_AGG_TX_QUEUE) {
+    if (qid >= IWM_FIRST_AGG_TX_QUEUE &&
+        !(sc->sc_awdl.enabled && qid == IWM_AUX_QUEUE &&
+          !isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT))) {
         int status;
         
         status = le16toh(iwl_mvm_get_agg_status(sc, tx_resp)->status) & IWM_TX_STATUS_MSK;
@@ -1584,6 +1611,8 @@ iwm_rx_bmiss(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     //            sizeof(*mbn), BUS_DMASYNC_POSTREAD);
     
     missed = le32toh(mbn->consec_missed_beacons_since_last_rx);
+    if (sc->sc_awdl.enabled && missed >= 3U)
+        iwm_awdl_note_sta_bmiss(sc, missed);
     if (missed > ic->ic_bmissthres && ic->ic_mgt_timer == 0) {
         if (ic->ic_if.if_flags & IFF_DEBUG)
             XYLog("%s: receiving no beacons from %s; checking if "
@@ -2246,6 +2275,16 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         if (running)
             n_ifs[id] = 1;
     }
+    int awdlBindingId = -1;
+    if (running && sc->sc_awdl.enabled && sc->sc_awdl.binding_active &&
+        sc->sc_awdl.listener_active && sc->sc_awdl.quota_wanted && !sc->sc_awdl.quota_failed) {
+        const uint16_t awdlId = sc->sc_awdl.phy_id;
+        if (awdlId < IWM_MAX_BINDINGS && colors[awdlId] < 0) {
+            colors[awdlId] = sc->sc_phyctxt[awdlId].color;
+            n_ifs[awdlId] = 1;
+            awdlBindingId = awdlId;
+        }
+    }
     
     /*
      * The FW's scheduling session consists of
@@ -2265,6 +2304,10 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         quota_rem = IWM_MAX_QUOTA % num_active_macs;
     }
     
+    const bool useAwdlSplit = (awdlBindingId >= 0 && num_active_macs == 2);
+    const ItlIwmAC8260::AwdlQuotaSplit awdlSplit = ItlIwmAC8260::computeAwdlQuota(
+        useAwdlSplit, sc->sc_awdl.quota_high);
+
     for (idx = 0, i = 0; i < IWM_MAX_BINDINGS; i++) {
         if (colors[i] < 0)
             continue;
@@ -2275,6 +2318,10 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         if (n_ifs[i] <= 0) {
             cmd.quotas[idx].quota = htole32(0);
             cmd.quotas[idx].max_duration = htole32(0);
+        } else if (useAwdlSplit) {
+            const bool isAwdl = (i == awdlBindingId);
+            cmd.quotas[idx].quota = htole32(isAwdl ? awdlSplit.awdlQuota : awdlSplit.staQuota);
+            cmd.quotas[idx].max_duration = htole32(0);
         } else {
             cmd.quotas[idx].quota = htole32(quota * n_ifs[i]);
             cmd.quotas[idx].max_duration = htole32(0);
@@ -2283,7 +2330,8 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
     }
     
     /* Give the remainder of the session to the first binding */
-    cmd.quotas[0].quota = htole32(le32toh(cmd.quotas[0].quota) + quota_rem);
+    if (!useAwdlSplit)
+        cmd.quotas[0].quota = htole32(le32toh(cmd.quotas[0].quota) + quota_rem);
     
     if (isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_QUOTA_LOW_LATENCY)) {
         struct iwm_time_quota_cmd cmd_v2;
@@ -2313,8 +2361,8 @@ iwm_auth(struct iwm_softc *sc)
     int generation = sc->sc_generation, err;
     
     splassert(IPL_NET);
-    
-    in->in_ni.ni_chw = IEEE80211_CHAN_WIDTH_20_NOHT;
+    if (sc->sc_awdl.te_active)
+        iwm_awdl_stop_listen_te(sc);
     in->in_ni.ni_flags &= ~(IEEE80211_NODE_HT |
                             IEEE80211_NODE_QOS |
                             IEEE80211_NODE_HT_SGI20 |
@@ -2607,6 +2655,8 @@ iwm_run(struct iwm_softc *sc)
     iwm_led_enable(sc);
     
     iwm_toggle_tx_ant(sc, &sc->sc_mgmt_last_antenna_idx);
+    if (sc->sc_awdl.enabled)
+        iwm_awdl_pause_for_sta(sc, 3000000ULL);
     
     return 0;
 }
@@ -2663,6 +2713,9 @@ iwm_run_stop(struct iwm_softc *sc)
     iwm_disable_beacon_filter(sc);
     
     if (!isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DYNAMIC_QUOTA)) {
+        sc->sc_awdl.quota_wanted = false;
+        sc->sc_awdl.quota_active = false;
+        sc->sc_awdl.quota_high = false;
         err = iwm_update_quotas(sc, in, 0);
         if (err) {
             XYLog("%s: could not update quotas (error %d)\n",
@@ -3535,6 +3588,8 @@ iwm_init_hw(struct iwm_softc *sc)
         goto err;
     }
     
+    iwm_awdl_on_hw_up(sc);
+
 err:
     iwm_nic_unlock(sc);
     return err;
@@ -3717,6 +3772,7 @@ iwm_stop(struct _ifnet *ifp)
     
     //    rw_assert_wrlock(&sc->ioctl_rwl);
     
+    iwm_awdl_on_stop(sc);
     sc->sc_flags |= IWM_FLAG_SHUTDOWN; /* Disallow new tasks. */
     
     /* Cancel scheduled tasks and let any stale tasks finish up. */
@@ -3776,6 +3832,7 @@ iwm_stop(struct _ifnet *ifp)
     sc->ns_nstate = IEEE80211_S_INIT;
     
     timeout_del(&sc->sc_calib_to); /* XXX refcount? */
+    timeout_del(&sc->sc_awdl_to);
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwm_rxba_data *rxba = &sc->sc_rxba_data[i];
         iwm_clear_reorder_buffer(sc, rxba);
@@ -4232,6 +4289,7 @@ iwm_intr(OSObject *arg, IOInterruptEventSource* sender, int count)
     }
     
     if (r1 & IWM_CSR_INT_BIT_SW_ERR) {
+        ++sc->sc_awdl.fw_errors;
 #ifdef IWM_DEBUG
         int i;
         
@@ -4343,6 +4401,7 @@ iwm_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
     if ((inta_fh & IWM_MSIX_FH_INT_CAUSES_FH_ERR) ||
         (inta_hw & IWM_MSIX_HW_INT_CAUSES_REG_SW_ERR) ||
         (inta_hw & IWM_MSIX_HW_INT_CAUSES_REG_SW_ERR_V2)) {
+        ++sc->sc_awdl.fw_errors;
 #ifdef IWM_DEBUG
         int i;
         
@@ -4947,6 +5006,8 @@ iwm_attach(struct iwm_softc *sc, struct pci_attach_args *pa)
 #endif
     timeout_set(&sc->sc_calib_to, iwm_calib_timeout, sc);
     timeout_set(&sc->sc_led_blink_to, iwm_led_blink_timeout, sc);
+    timeout_set(&sc->sc_awdl_to, iwm_awdl_timeout, sc);
+    iwm_awdl_init_flags(sc);
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwm_rxba_data *rxba = &sc->sc_rxba_data[i];
         rxba->baid = IWM_RX_REORDER_DATA_INVALID_BAID;

@@ -509,6 +509,81 @@ struct iwm_ba_task_data {
     uint32_t        stop_tidmask;
 };
 
+#define IWM_AWDL_MAC_ID 1
+#define IWM_AWDL_LISTENER_MAC_ID 2
+#define IWM_AWDL_PHY_ID 1
+#define IWM_AWDL_STA_ID IWM_MONITOR_STA_ID
+
+struct iwm_awdl_state {
+    bool configured_enabled;
+    bool enabled;
+    bool flags_read;
+    bool mac_active;
+    bool listener_active;
+    bool binding_active;
+    bool sta_active;
+    bool sta_mimo2;
+    bool ht_disabled;
+    bool quota_wanted;
+    bool quota_active;
+    bool quota_high;
+    bool quota_failed;
+    bool txq_active;
+    bool te_active;
+    bool te_pending;
+    bool reply_kick_pending;
+    bool want_awdl_prev;
+    bool addr_known;
+    bool addr_applied;
+    bool phy_width_80;
+    bool peer_known;
+    bool elect_following;
+    bool elect_clock_valid;
+    uint8_t phy80_reason;
+    uint8_t channel;
+    uint8_t req_channel;
+    uint8_t consec_errors;
+    uint8_t recoveries;
+    uint8_t te_ok_since_rec;
+    uint8_t awdl_addr[6];
+    uint8_t last_peer_addr[6];
+    uint16_t mac_id;
+    uint16_t mac_color;
+    uint16_t phy_id;
+    uint32_t te_uid;
+    uint32_t early_te_uid;
+    uint32_t early_te_action;
+    uint32_t early_te_status;
+    uint32_t te_starts;
+    uint32_t te_ends;
+    uint32_t te_errors;
+    uint32_t total_recoveries;
+    uint32_t sta_bmiss_pauses;
+    uint32_t fw_errors;
+    uint32_t bulk_frames;
+    uint32_t tick_count;
+    uint32_t rx_action;
+    uint32_t rx_data;
+    uint32_t rx_other;
+    uint32_t tx_sent;
+    uint32_t tx_ok;
+    uint32_t tx_fail;
+    uint32_t duration_override_tu;
+    uint64_t te_started_us;
+    uint64_t last_te_end_us;
+    uint64_t last_data_us;
+    uint64_t last_tx_req_us;
+    uint64_t bulk_window_us;
+    uint64_t last_bulk_us;
+    uint64_t last_peer_us;
+    uint64_t last_sync_tx_us;
+    uint64_t last_tpl_us;
+    uint64_t recover_until_us;
+    uint64_t sta_pause_until_us;
+    uint8_t tx_is_udata[IWM_TX_RING_COUNT];
+    uint8_t rx_data_buf[2052];
+};
+
 struct iwm_softc {
 	struct device sc_dev;
 	struct ieee80211com sc_ic;
@@ -518,6 +593,7 @@ struct iwm_softc {
 	struct ieee80211_amrr sc_amrr;
 	CTimeout *sc_calib_to;
 	CTimeout *sc_led_blink_to;
+	CTimeout *sc_awdl_to;
     pci_intr_handle_t ih;
 
 	struct task		init_task; /* NB: not reference-counted */
@@ -707,6 +783,7 @@ struct iwm_softc {
         struct iwl_lq_sta rs_drv;
     } lq_sta;
     int tx_protection;
+    struct iwm_awdl_state sc_awdl;
 };
 
 struct iwm_node {

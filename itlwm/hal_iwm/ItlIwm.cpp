@@ -106,6 +106,10 @@ releaseAll()
         timeout_del(&com.sc_led_blink_to);
         timeout_free(&com.sc_led_blink_to);
     }
+    if (com.sc_awdl_to) {
+        timeout_del(&com.sc_awdl_to);
+        timeout_free(&com.sc_awdl_to);
+    }
     if (intrHandler) {
         if (intrHandler->intr && intrHandler->workloop) {
 //            intrHandler->intr->disable();
