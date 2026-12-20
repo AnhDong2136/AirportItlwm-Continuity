@@ -57,6 +57,7 @@ jobs:
           set -euo pipefail
           python3 scripts/build-bluetooth.py bluetool --configuration "${{ matrix.configuration }}" --jobs 4
           python3 scripts/build-bluetooth.py firmware --configuration "${{ matrix.configuration }}" --jobs 4
+          python3 scripts/build-btleadv.py --configuration "${{ matrix.configuration }}"
       - name: Package Wi-Fi & Bluetooth Kexts
         run: |
           set -euo pipefail
@@ -66,6 +67,7 @@ jobs:
           ditto -c -k --keepParent "build/Sequoia-${{ matrix.configuration }}/AirportItlwm_Sequoia.kext" "artifacts/AirportItlwm-Sequoia-v2.5.14-${cfg}-${short_sha}.zip"
           ditto -c -k --keepParent "build/bluetooth/products/bluetool/${{ matrix.configuration }}/BlueToolFixup.kext" "artifacts/BlueToolFixup-v2.7.4-${cfg}-${short_sha}.zip"
           ditto -c -k --keepParent "build/bluetooth/products/firmware/${{ matrix.configuration }}/IntelBluetoothFirmware.kext" "artifacts/IntelBluetoothFirmware-v2.5.1-${cfg}-${short_sha}.zip"
+          ditto -c -k --keepParent "build/bluetooth/products/btleadv/${{ matrix.configuration }}/BTLEAdvFixup.kext" "artifacts/BTLEAdvFixup-v0.9.12-Sequoia-${cfg}-${short_sha}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Continuity-Sequoia-Suite-${{ matrix.configuration }}
