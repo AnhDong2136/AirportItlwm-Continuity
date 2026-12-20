@@ -1129,8 +1129,6 @@ iwm_ampdu_txq_advance(struct iwm_softc *sc, struct iwm_tx_ring *ring, int idx)
         }
         ring->tail = (ring->tail + 1) % IWM_TX_RING_COUNT;
     }
-    if (awdlCompleted)
-        iwm_awdl_on_tx_done(sc);
 }
 
 void ItlIwm::
