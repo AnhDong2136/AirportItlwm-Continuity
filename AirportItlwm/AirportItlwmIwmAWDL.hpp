@@ -55,6 +55,7 @@ public:
     bool serviceTransmit();
     void noteExternalData(const uint8_t *peerMac, bool isRx, uint64_t nowUS);
     void resetExternalData();
+    void notifyWindow(bool start, uint32_t channel, bool width80, uint64_t nowUS);
     void setFixedChannel(unsigned ch);
     void setChannelClass(unsigned cls);
 
@@ -139,6 +140,8 @@ private:
     void publishDiag(bool force = false);
     void tick();
     void drainTxQueue();
+    void postNativeWindowStart(uint32_t ch, bool width80, uint64_t nowUS);
+    void postNativeWindowEnd(uint64_t nowUS);
     void notifyNativeDataPeer(const uint8_t *peerMac, bool transmit, size_t ethBytes, uint64_t nowUS);
 
     enum class IoctlId : unsigned {
@@ -288,6 +291,13 @@ private:
     uint32_t txBuiltCount;
     uint32_t txDroppedCount;
     uint64_t lastPeerNotifyUS;
+    bool nativeWindowOpen;
+    uint32_t nativeWindowCounter;
+    uint32_t nativeWindowChannel;
+    uint32_t nativeWindowStarts;
+    uint32_t nativeWindowEnds;
+    uint32_t nativeWindowErrors;
+    uint32_t peerReachabilityChanges;
 
     AirportAWDL::ServiceMergeCache serviceMerge;
 

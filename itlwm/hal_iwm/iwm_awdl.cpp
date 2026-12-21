@@ -36,6 +36,8 @@ extern unsigned itlAWDLTransmitQueued(IOEthernetController *owner);
 extern bool itlAWDLServiceTransmit(IOEthernetController *owner);
 extern void itlAWDLNoteExternalData(const uint8_t *peerMac, bool isRx, uint64_t nowUS);
 extern void itlAWDLResetExternalData();
+extern void itlAWDLNotifyWindow(IOEthernetController *owner, bool start, uint32_t channel,
+                                bool width80, uint64_t nowUS);
 extern volatile uint32_t itlAWDLSyncOn;
 extern volatile uint32_t itlAWDLUmiPending, itlAWDLUmiGo;
 extern volatile uint64_t itlAWDLTemplateChangeUS;
@@ -967,6 +969,8 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
         mbuf_t syncPkt = NULL;
         itlAWDLUmiGo = umiPending ? 1U : 0U;
         itlAWDLForceMI = (!umiPending && miDue) ? 1 : 0;
+        itlAWDLSetFixedChannel(a.channel);
+        itlAWDLSetChannelClass(a.phy_width_80 ? 128U : 0U);
         const IOReturn built = itlAWDLBuildSyncProbe(getController(), &syncPkt, nowUS);
         itlAWDLUmiGo = 0;
         itlAWDLForceMI = 0;
@@ -1138,11 +1142,15 @@ iwm_awdl_time_event_notif(struct iwm_softc *sc, uint32_t uid, uint32_t action, u
             a.recoveries = 0;
             a.te_ok_since_rec = 0;
         }
-        if (!ended)
-            iwm_awdl_drain_tx(sc, iwmAwdlNowUS(), true);
+        if (!ended) {
+            const uint64_t startUS = iwmAwdlNowUS();
+            itlAWDLNotifyWindow(getController(), true, a.channel, a.phy_width_80, startUS);
+            iwm_awdl_drain_tx(sc, startUS, true);
+        }
     }
     if (ended) {
         const uint64_t endUS = iwmAwdlNowUS();
+        itlAWDLNotifyWindow(getController(), false, a.channel, a.phy_width_80, endUS);
         a.te_active = false;
         a.te_uid = 0;
         a.te_started_us = 0;
@@ -1400,8 +1408,10 @@ iwm_awdl_tick(struct iwm_softc *sc)
         return;
     }
 
+    // Keep 64/64 quota alive for 5 s after verified unicast AirDrop data so incoming ASK -> Accept
+    // -> UPLOAD does not lose airtime while the user clicks Accept on the prompt.
     const bool holdHighQuota = a.last_data_us != 0 && nowUS >= a.last_data_us &&
-                               (nowUS - a.last_data_us) < 2000000ULL;
+                               (nowUS - a.last_data_us) < 5000000ULL;
     // Keep 128/0 (100% STA Wi-Fi) while idle or hearing only background beacons/mDNS;
     // enable 64/64 only for verified unicast AirDrop data or active bulk TX bursts.
     const bool wantQuota = staAssociated && wantAwdl &&
@@ -1586,6 +1596,7 @@ iwm_awdl_on_stop(struct iwm_softc *sc)
     iwmAwdlDataRate = ItlAWDL::DataRateState {};
     iwmAwdlMcastRepeats.reset();
 #if defined(ITL_AWDL_NATIVE)
+    itlAWDLNotifyWindow(getController(), false, sc->sc_awdl.channel, sc->sc_awdl.phy_width_80, iwmAwdlNowUS());
     itlAWDLSetExternalClock(nullptr, nullptr, 0);
     itlAWDLResetExternalData();
 #endif

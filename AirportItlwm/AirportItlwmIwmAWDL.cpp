@@ -64,6 +64,31 @@ static void iwmBridgePutLE16(uint8_t *p, uint16_t v)
     p[1] = uint8_t(v >> 8);
 }
 
+static bool iwmBridgeAppendTLV18(uint8_t *dst, size_t *used, size_t cap,
+                                 uint8_t channel, uint8_t channelClass)
+{
+    if (!dst || !used || !ItlAWDL::fixedScheduleChannel(channel))
+        return false;
+    const uint8_t opClass = (channelClass == 128U && channel > 14U) ?
+        128U : ItlAWDL::globalOperatingClass20(channel);
+    if (!opClass)
+        return false;
+    // Matches ItlAWDL::extendWithPeerTLVs TLV 18 wire layout (44 bytes total).
+    if (*used > cap || cap - *used < 44U)
+        return false;
+    uint8_t *p = dst + *used;
+    p[0] = 18;
+    iwmBridgePutLE16(p + 1, 41U);
+    static const uint8_t kHeader[6] = {15, 3, 0, 3, 0xff, 0xff};
+    memcpy(p + 3, kHeader, sizeof(kHeader));
+    for (unsigned i = 0; i < 16U; ++i) {
+        p[9 + 2U * i] = channel;
+        p[10 + 2U * i] = opClass;
+    }
+    *used += 44U;
+    return true;
+}
+
 static bool iwmBridgeValidUnicast(const uint8_t *addr)
 {
     if (!addr || (addr[0] & 1))
@@ -226,6 +251,13 @@ void itlAWDLResetExternalData()
     // Nothing cached outside AirportItlwmIwmAWDLInterface.
 }
 
+void itlAWDLNotifyWindow(IOEthernetController *owner, bool start, uint32_t channel,
+                         bool width80, uint64_t nowUS)
+{
+    if (auto *iface = iwmAWDLFromOwner(owner))
+        iface->notifyWindow(start, channel, width80, nowUS);
+}
+
 // ---------------------------------------------------------------------------
 // AirportItlwmIwmAWDLInterface implementation
 // ---------------------------------------------------------------------------
@@ -336,6 +368,11 @@ bool AirportItlwmIwmAWDLInterface::init(IO80211Controller *controller, ether_add
     rxDataDelivered = rxDataDropped = 0;
     txQueuedCount = txBuiltCount = txDroppedCount = 0;
     lastPeerNotifyUS = 0;
+    nativeWindowOpen = false;
+    nativeWindowCounter = 0;
+    nativeWindowChannel = 0;
+    nativeWindowStarts = nativeWindowEnds = nativeWindowErrors = 0;
+    peerReachabilityChanges = 0;
     serviceMerge = {};
     memset(txRing, 0, sizeof(txRing));
     txHead = txTail = txUsed = 0;
@@ -395,6 +432,7 @@ void AirportItlwmIwmAWDLInterface::stop(IOService *provider)
         OSSafeReleaseNULL(timer);
     }
     drainTxQueue();
+    postNativeWindowEnd(iwmBridgeNowUS());
     updateLinkState(false);
     super::stop(provider);
     XYLog("[iwm-awdl] stopped awdl0 interface (rxAct=%u rxData=%u txBuilt=%u)\n",
@@ -489,6 +527,10 @@ void AirportItlwmIwmAWDLInterface::publishDiag(bool force)
     setProperty("IwmAWDLTxBuilt", txBuiltCount, 32);
     setProperty("IwmAWDLSyncMI", syncMIBuilt, 32);
     setProperty("IwmAWDLSyncPSF", syncPSFBuilt, 32);
+    setProperty("IwmAWDLWinStarts", nativeWindowStarts, 32);
+    setProperty("IwmAWDLWinEnds", nativeWindowEnds, 32);
+    setProperty("IwmAWDLWinErrors", nativeWindowErrors, 32);
+    setProperty("IwmAWDLPeerReach", peerReachabilityChanges, 32);
 }
 
 SInt32 AirportItlwmIwmAWDLInterface::setInterfaceEnable(bool enable)
@@ -513,6 +555,7 @@ SInt32 AirportItlwmIwmAWDLInterface::setInterfaceEnable(bool enable)
     if (!enable) {
         syncEnabled = false;
         itlAWDLSyncOn = 0;
+        postNativeWindowEnd(iwmBridgeNowUS());
         updateLinkState(false);
         drainTxQueue();
     } else if (radio->com.sc_awdl.enabled) {
@@ -624,10 +667,18 @@ void AirportItlwmIwmAWDLInterface::noteCountryCode(const char *cc)
 {
     if (!cc || !cc[0] || !radio)
         return;
-    const uint8_t preferred = ItlIwmAC8260::selectAwdlChannel(radio->com.sc_awdl.req_channel, cc);
+    const bool band5G = radio->com.sc_nvm.sku_cap_band_52GHz_enable != 0;
+    const uint8_t preferred = ItlIwmAC8260::selectAwdlChannel(radio->com.sc_awdl.req_channel, band5G);
     if (preferred && preferred != fixedChannel) {
         fixedChannel = preferred;
         gIwmAwdlFixedChannel = preferred;
+        masterChannel.master_channel = preferred;
+        for (unsigned i = 0; i < 16U; ++i) {
+            channelSequence.seqs[i].channel = preferred;
+            channelSequence.seqs[i].flags = preferred <= 14U ? APPLE80211_C_FLAG_2GHZ : APPLE80211_C_FLAG_5GHZ;
+            if (channelClass == 128U && preferred > 14U)
+                channelSequence.seqs[i].flags |= APPLE80211_C_FLAG_80MHZ;
+        }
         XYLog("[iwm-awdl] country=%c%c -> preferred AWDL channel %u\n",
               cc[0], cc[1] ? cc[1] : ' ', preferred);
     }
@@ -665,6 +716,69 @@ void AirportItlwmIwmAWDLInterface::setChannelClass(unsigned cls)
     gIwmAwdlChannelClass = cls;
 }
 
+void AirportItlwmIwmAWDLInterface::postNativeWindowEnd(uint64_t nowUS)
+{
+    if (!nativeWindowOpen)
+        return;
+    auto *controller = getController();
+    if (!controller) {
+        nativeWindowOpen = false;
+        return;
+    }
+    apple80211_availability_window_extensions_end end = {};
+    end.timestamp_be = OSSwapHostToBigInt32(uint32_t(nowUS));
+    if (controller->postMessage(this, APPLE80211_M_AWDL_AVAILABILITY_WINDOW_EXTENSIONS_END,
+                                &end, sizeof(end), true) != kIOReturnSuccess) {
+        ++nativeWindowErrors;
+        return;
+    }
+    nativeWindowOpen = false;
+    ++nativeWindowEnds;
+}
+
+void AirportItlwmIwmAWDLInterface::postNativeWindowStart(uint32_t ch, bool width80, uint64_t nowUS)
+{
+    if (stopping || !interfaceEnabled || !syncEnabled)
+        return;
+    auto *controller = getController();
+    if (!controller)
+        return;
+    const uint32_t activeCh = ch ? ch : (fixedChannel ? fixedChannel : 149U);
+    if (nativeWindowOpen) {
+        postNativeWindowEnd(nowUS);
+        if (nativeWindowOpen)
+            return; // Keep END strictly ordered before START.
+    }
+    apple80211_availability_window_start start = {};
+    start.aw_counter = ++nativeWindowCounter;
+    start.sync_state = 1; // Advertising-master profile supported by SYNC_STATE.
+    memcpy(start.sync_master,
+           iwmBridgeValidUnicast(syncState.sync_master_addr) ? syncState.sync_master_addr : address.octet, 6);
+    memcpy(start.top_master,
+           iwmBridgeValidUnicast(electionParams.master) ? electionParams.master : address.octet, 6);
+    start.timestamp_be = OSSwapHostToBigInt32(uint32_t(nowUS));
+    start.channel.version = APPLE80211_VERSION;
+    start.channel.channel = activeCh;
+    start.channel.flags = ((width80 && activeCh > 14U) ? APPLE80211_C_FLAG_80MHZ : APPLE80211_C_FLAG_20MHZ) |
+        (activeCh <= 14U ? APPLE80211_C_FLAG_2GHZ : APPLE80211_C_FLAG_5GHZ);
+    if (controller->postMessage(this, APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START,
+                                &start, sizeof(start), true) != kIOReturnSuccess) {
+        ++nativeWindowErrors;
+        return;
+    }
+    nativeWindowOpen = true;
+    nativeWindowChannel = activeCh;
+    ++nativeWindowStarts;
+}
+
+void AirportItlwmIwmAWDLInterface::notifyWindow(bool start, uint32_t channel, bool width80, uint64_t nowUS)
+{
+    if (start)
+        postNativeWindowStart(channel, width80, nowUS);
+    else
+        postNativeWindowEnd(nowUS);
+}
+
 void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, bool transmit,
                                                         size_t ethBytes, uint64_t nowUS)
 {
@@ -674,22 +788,34 @@ void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, 
     if (!manager || !manager->metaCast("IO80211AWDLPeerManager"))
         return;
     AirportAWDLNativeDataCountersDelta delta = {};
+    AbsoluteTime now;
+    clock_get_uptime(&now);
     if (transmit) {
         delta.txPackets = 1;
         delta.txBytes = ethBytes;
-        AirportAWDLSetNativeTxActivity(manager, nowUS);
+        AirportAWDLSetNativeTxActivity(manager, now);
     } else {
         delta.rxPackets = 1;
         delta.rxBytes = ethBytes;
-        AirportAWDLSetNativeRxActivity(manager, nowUS);
+        AirportAWDLSetNativeRxActivity(manager, now);
     }
     AirportAWDLUpdateNativeDataCounters(manager, &delta);
     if (nowUS < lastPeerNotifyUS || nowUS - lastPeerNotifyUS >= 50000ULL) {
         if (AirportAWDLLockNativePeers(manager)) {
             uint8_t key[6];
             memcpy(key, peerMac, 6);
-            if (OSObject *peer = AirportAWDLFindNativePeer(manager, key))
-                AirportAWDLNativePeerReceivedData(peer);
+            if (OSObject *peer = AirportAWDLFindNativePeer(manager, key)) {
+                if (peer->metaCast("IO80211AWDLPeer")) {
+                    const int previous = AirportAWDLNativePeerReachability(peer);
+                    AirportAWDLNativePeerReceivedData(peer);
+                    const int current = AirportAWDLNativePeerReachability(peer);
+                    if (current != previous) {
+                        AirportAWDLDecrementNativeReachability(manager, previous);
+                        AirportAWDLIncrementNativeReachability(manager, current);
+                        ++peerReachabilityChanges;
+                    }
+                }
+            }
             AirportAWDLUnlockNativePeers(manager);
             lastPeerNotifyUS = nowUS;
         }
@@ -860,11 +986,26 @@ IOReturn AirportItlwmIwmAWDLInterface::buildSyncProbe(mbuf_t *packet, uint64_t n
         isMI = true;
     }
 
+    const uint8_t activeCh = uint8_t(gIwmAwdlFixedChannel ? gIwmAwdlFixedChannel : (fixedChannel ? fixedChannel : 149U));
+    const uint8_t activeClass = uint8_t(gIwmAwdlChannelClass);
+    fixedChannel = activeCh;
+    channelClass = activeClass;
+
+    // Keep TLV 4 and TLV 18 strictly aligned to the real hardware channel and width.
+    uint8_t tlvScratch[kMaxTemplateLen];
+    size_t tlvUsed = 0;
+    if (tlvs && tlvsLen <= sizeof(tlvScratch)) {
+        memcpy(tlvScratch, tlvs, tlvsLen);
+        tlvUsed = tlvsLen;
+    }
+    if (isMI || isUMI)
+        (void)iwmBridgeAppendTLV18(tlvScratch, &tlvUsed, sizeof(tlvScratch), activeCh, activeClass);
+
     uint8_t syncBytes[27];
     iwmBridgeEncodeScheduleTLV4(
         syncBytes,
-        uint8_t(fixedChannel ? fixedChannel : 149U),
-        uint8_t(channelClass),
+        activeCh,
+        activeClass,
         uint16_t(syncParams.availability_window_period),
         uint16_t(syncParams.synchronization_frame_period),
         address.octet,
@@ -881,8 +1022,8 @@ IOReturn AirportItlwmIwmAWDLInterface::buildSyncProbe(mbuf_t *packet, uint64_t n
     req.targetTime = uint32_t(nowUS);
     req.sync = syncBytes;
     req.syncLength = sizeof(syncBytes);
-    req.staticTLVs = tlvs;
-    req.staticLength = tlvsLen;
+    req.staticTLVs = tlvUsed ? tlvScratch : nullptr;
+    req.staticLength = tlvUsed;
 
     size_t written = 0;
     ItlAWDL::BuildResult br = ItlAWDL::buildLocalFrame(req, scratch, sizeof(scratch), &written);
@@ -1323,6 +1464,7 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
             if (timer)
                 timer->setTimeoutMS(1);
         } else if (!syncEnabled) {
+            postNativeWindowEnd(iwmBridgeNowUS());
             syncNativeReady(false);
         }
         XYLog("[iwm-awdl] setAWDL_SYNC_ENABLED=%u active=%u ch=%u ifEn=%d\n",
@@ -1526,11 +1668,13 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
             if (at + total > d->payload_len)
                 return kIOReturnBadArgument;
             const uint8_t type = bytes[at];
-            if (type != 4 && miUsed + total <= kMaxTemplateLen) {
+            // Strip macOS sync (4), legacy chanseq (2), and chanseq (18); buildSyncProbe emits
+            // a matching TLV 4 + TLV 18 for the real hardware channel and width.
+            if (type != 4 && type != 2 && type != 18 && miUsed + total <= kMaxTemplateLen) {
                 memcpy(miTemplate + miUsed, bytes + at, total);
                 miUsed += total;
             }
-            if (type != 4 && type != 5 && type != 18 && type != 24 && type != 21 &&
+            if (type != 4 && type != 2 && type != 5 && type != 18 && type != 24 && type != 21 &&
                 psfUsed + total <= kMaxTemplateLen) {
                 memcpy(staticTemplate + psfUsed, bytes + at, total);
                 psfUsed += total;
@@ -1554,7 +1698,8 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
             const size_t total = 3 + tlvLen;
             if (at + total > d->data_len)
                 break;
-            if (d->data[at] != 4 && used + total <= kMaxTemplateLen) {
+            const uint8_t type = d->data[at];
+            if (type != 4 && type != 2 && type != 18 && used + total <= kMaxTemplateLen) {
                 memcpy(umiTemplate + used, d->data + at, total);
                 used += total;
             }
@@ -1572,6 +1717,23 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
     }
     case IoctlId::setCOMPANION_SKYWALK_IF_CREATE:
         return handleCompanionSkywalkCreate(static_cast<apple80211_companion_skywalk_if_create *>(data));
+    case IoctlId::setAWDL_PEER_TRAFFIC_REGISTRATION: {
+        const auto *raw = static_cast<const uint8_t *>(data);
+        const uint32_t nameLen = uint32_t(raw[0x0c]) | (uint32_t(raw[0x0d]) << 8) |
+                                 (uint32_t(raw[0x0e]) << 16) | (uint32_t(raw[0x0f]) << 24);
+        if (nameLen > 152U)
+            return kIOReturnBadArgument;
+        const uint32_t activeFlag = uint32_t(raw[0xa8]) | (uint32_t(raw[0xa9]) << 8) |
+                                    (uint32_t(raw[0xaa]) << 16) | (uint32_t(raw[0xab]) << 24);
+        if (activeFlag && radio) {
+            radio->com.sc_awdl.last_tx_req_us = iwmBridgeNowUS();
+            if (radio->com.sc_awdl_to)
+                timeout_add_msec(&radio->com.sc_awdl_to, 1);
+            if (timer)
+                timer->setTimeoutMS(1);
+        }
+        return kIOReturnSuccess;
+    }
     case IoctlId::getAWDL_TXCAL_PERIOD:
     case IoctlId::setAWDL_TXCAL_PERIOD:
     case IoctlId::setAWDL_ENCRYPTION_TYPE:
@@ -1579,7 +1741,6 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
     case IoctlId::setAWDL_DFSP_CONFIG:
     case IoctlId::setAWDL_DFSP_UCSA_CONFIG:
     case IoctlId::setAWDL_OOB_AUTO_REQUEST:
-    case IoctlId::setAWDL_PEER_TRAFFIC_REGISTRATION:
     case IoctlId::setAWDL_AWDL_ADVERTISERS:
     case IoctlId::setTX_RATE:
     case IoctlId::setP2P_COEX_PROTECTION:
