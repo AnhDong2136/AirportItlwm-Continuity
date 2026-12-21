@@ -747,7 +747,8 @@ iwm_awdl_tx_frame(struct iwm_softc *sc, mbuf_t m, uint8_t channel, bool useDataR
     }
 
     const int totlen = static_cast<int>(mbuf_pkthdr_len(m));
-    if (totlen < static_cast<int>(sizeof(struct ieee80211_frame))) {
+    if (totlen < static_cast<int>(sizeof(struct ieee80211_frame)) ||
+        !mbuf_data(m) || mbuf_len(m) < sizeof(struct ieee80211_frame)) {
         mbuf_freem(m);
         return EINVAL;
     }
@@ -971,22 +972,26 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
         itlAWDLForceMI = 0;
         if (built == kIOReturnSuccess && syncPkt) {
             const size_t syncLen = mbuf_len(syncPkt);
-            uint8_t *syncBytes = mtod(syncPkt, uint8_t *);
-            if (syncLen >= 16) {
+            uint8_t *syncBytes = (!mbuf_next(syncPkt) && syncLen >= 16) ?
+                mtod(syncPkt, uint8_t *) : nullptr;
+            if (!syncBytes) {
+                mbuf_freem(syncPkt);
+            } else {
                 const uint8_t *sa = syncBytes + 10;
                 if (!a.addr_known || !ItlIwmAC8260::sameMac(a.awdl_addr, sa)) {
                     IEEE80211_ADDR_COPY(a.awdl_addr, sa);
                     a.addr_known = true;
                     a.addr_applied = false;
                 }
-            }
-            // Stamp live TX channel & hand-off PHY clock right before sending (mirrors ItlIwx).
-            (void)ItlAWDL::setSyncFrameChannel(syncBytes, syncLen, a.channel);
-            (void)ItlAWDL::setSyncFramePhyTime(syncBytes, syncLen, static_cast<uint32_t>(iwmAwdlNowUS()));
-            if (iwm_awdl_tx_frame(sc, syncPkt, a.channel, false) == 0) {
-                a.last_sync_tx_us = nowUS;
-                if (miDue && !umiPending)
-                    a.last_tpl_us = tplUS;
+                // Stamp live TX channel & hand-off PHY clock right before sending (mirrors ItlIwx).
+                (void)ItlAWDL::setSyncFrameChannel(syncBytes, syncLen, a.channel);
+                (void)ItlAWDL::setSyncFramePhyTime(syncBytes, syncLen, static_cast<uint32_t>(iwmAwdlNowUS()));
+                // iwm_awdl_tx_frame takes ownership of syncPkt and frees it on error.
+                if (iwm_awdl_tx_frame(sc, syncPkt, a.channel, false) == 0) {
+                    a.last_sync_tx_us = nowUS;
+                    if (miDue && !umiPending)
+                        a.last_tpl_us = tplUS;
+                }
             }
         }
     }
@@ -1002,7 +1007,7 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
         if (!raw || copyLen < 24 || copyLen > 2048 || qid >= nitems(sc->txq) || sc->txq[qid].queued >= 47)
             return false;
         mbuf_t copy = getController()->allocatePacket(static_cast<uint32_t>(copyLen));
-        if (!copy || mbuf_next(copy) || mbuf_maxlen(copy) < copyLen) {
+        if (!copy || mbuf_next(copy) || !mbuf_data(copy) || mbuf_maxlen(copy) < copyLen) {
             if (copy)
                 mbuf_freem(copy);
             return false;
@@ -1034,10 +1039,11 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
             break;
         a.last_tx_req_us = nowUS;
         uint8_t destMac[6] = {};
-        const bool haveDest = !mbuf_next(dataPkt) && mbuf_len(dataPkt) >= 10;
+        const bool contigData = !mbuf_next(dataPkt) && mbuf_data(dataPkt);
+        const bool haveDest = contigData && mbuf_len(dataPkt) >= 10;
         if (haveDest)
             memcpy(destMac, mtod(dataPkt, const uint8_t *) + 4, 6);
-        if (!mbuf_next(dataPkt) && mbuf_len(dataPkt) >= 24 && mbuf_len(dataPkt) <= 2048) {
+        if (contigData && mbuf_len(dataPkt) >= 24 && mbuf_len(dataPkt) <= 2048) {
             const uint8_t *raw = mtod(dataPkt, const uint8_t *);
             const size_t copyLen = mbuf_len(dataPkt);
             if (IEEE80211_IS_MULTICAST(raw + 4)) {
@@ -1194,16 +1200,19 @@ iwm_awdl_rx_observe(struct iwm_softc *sc, mbuf_t m, int chanidx, int rssiDbm)
                 }
                 iwmAwdlPeerSched.notePeerFrame(nowUS, chanidx > 0 ? static_cast<uint8_t>(chanidx) : 0);
             }
-            // receiveAWDLActionFrame expects a contiguous mbuf with 4 trailing FCS bytes.
+            // Caller owns copy: itlAWDLReceiveAction borrows it (single contiguous chunk + 4 trailing FCS bytes)
+            // and must never free it. Always release copy here after the call returns.
             mbuf_t copy = getController()->allocatePacket(static_cast<uint32_t>(frameLen + 4));
             if (copy) {
-                uint8_t *dst = mtod(copy, uint8_t *);
-                memcpy(dst, bytes, frameLen);
-                memset(dst + frameLen, 0, 4);
-                mbuf_setlen(copy, frameLen + 4);
-                mbuf_pkthdr_setlen(copy, frameLen + 4);
-                (void)itlAWDLReceiveAction(getController(), copy, frameLen,
-                                           static_cast<uint32_t>(chanidx), rssiDbm);
+                if (!mbuf_next(copy) && mbuf_data(copy) && mbuf_maxlen(copy) >= frameLen + 4) {
+                    uint8_t *dst = mtod(copy, uint8_t *);
+                    memcpy(dst, bytes, frameLen);
+                    memset(dst + frameLen, 0, 4);
+                    mbuf_setlen(copy, frameLen + 4);
+                    mbuf_pkthdr_setlen(copy, frameLen + 4);
+                    (void)itlAWDLReceiveAction(getController(), copy, frameLen,
+                                               static_cast<uint32_t>(chanidx), rssiDbm);
+                }
                 mbuf_freem(copy);
             }
             // Peer just transmitted on our channel: reply now if a TE is active, otherwise kick a 1 ms reply TE.

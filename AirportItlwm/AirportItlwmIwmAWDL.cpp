@@ -174,15 +174,13 @@ static AirportItlwmIwmAWDLInterface *iwmAWDLFromOwner(IOEthernetController *owne
     return controller ? controller->iwmAWDLInterface : nullptr;
 }
 
+// Borrowed mbuf: caller (iwm_awdl_rx_observe) retains ownership and frees packet.
 IOReturn itlAWDLReceiveAction(IOEthernetController *owner, mbuf_t packet, size_t frameLength,
                               uint32_t channel, int32_t rssi)
 {
     auto *iface = iwmAWDLFromOwner(owner);
-    if (!iface) {
-        if (packet)
-            mbuf_freem(packet);
+    if (!iface)
         return kIOReturnNotReady;
-    }
     return iface->receiveActionFrame(packet, frameLength, channel, rssi);
 }
 
@@ -698,29 +696,35 @@ void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, 
     }
 }
 
+// Caller retains ownership of packet and must free it after this call returns.
 IOReturn AirportItlwmIwmAWDLInterface::receiveActionFrame(mbuf_t packet, size_t frameLength,
                                                           uint32_t channel, int32_t rssi)
 {
     if (!packet)
         return kIOReturnBadArgument;
     if (stopping || !bsd || !bsd->getIfnet() || frameLength < 40) {
-        mbuf_freem(packet);
         ++actionDropped;
         return kIOReturnNotReady;
     }
+    if (mbuf_next(packet) || mbuf_len(packet) < frameLength) {
+        ++actionDropped;
+        return kIOReturnBadArgument;
+    }
     const auto *frame = static_cast<const uint8_t *>(mbuf_data(packet));
+    if (!frame) {
+        ++actionDropped;
+        return kIOReturnBadArgument;
+    }
     const uint64_t receivedUS = iwmBridgeNowUS();
     AirportAWDL::NativeActionMetadata metadata;
     const uint32_t band = channel <= 14 ? APPLE80211_C_FLAG_2GHZ : APPLE80211_C_FLAG_5GHZ;
     if (!metadata.fill(frame, frameLength, uint16_t(channel), int16_t(rssi), band, receivedUS)) {
-        mbuf_freem(packet);
         ++actionDropped;
         return kIOReturnBadArgument;
     }
     auto *pool = getMgmtFramePool();
     auto *buffer = pool ? pool->getBuffer() : nullptr;
     if (!buffer) {
-        mbuf_freem(packet);
         ++actionDropped;
         return kIOReturnNoMemory;
     }
@@ -728,7 +732,6 @@ IOReturn AirportItlwmIwmAWDLInterface::receiveActionFrame(mbuf_t packet, size_t 
     const size_t hdrLen = (frame[1] & 0x80) ? 28 : 24;
     if (!bytes || frameLength <= hdrLen || frameLength - hdrLen > buffer->getCapacity()) {
         buffer->returnBuffer();
-        mbuf_freem(packet);
         ++actionDropped;
         return kIOReturnNoSpace;
     }
@@ -742,7 +745,6 @@ IOReturn AirportItlwmIwmAWDLInterface::receiveActionFrame(mbuf_t packet, size_t 
         memcpy(bytes, frame + hdrLen, bodyLen);
         buffer->setLength(bodyLen);
     }
-    mbuf_freem(packet);
     ++actionDelivered;
     retain();
     bpfTapInput(buffer, 12, &metadata, sizeof(metadata));
@@ -752,10 +754,12 @@ IOReturn AirportItlwmIwmAWDLInterface::receiveActionFrame(mbuf_t packet, size_t 
 
 void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t length)
 {
-    if (stopping || !bsd || !bsd->getIfnet() || !frame || length < 24 + 8) {
+    // Caller (iwm_awdl_rx_observe) appends 4 trailing FCS bytes (includesFCS=true), matching ItlIwx.
+    if (stopping || !bsd || !bsd->getIfnet() || !frame || length < 24 + 4 + 8) {
         ++rxDataDropped;
         return;
     }
+    const size_t payloadLimit = length - 4;
     const uint8_t fc0 = frame[0];
     const uint8_t fc1 = frame[1];
     if ((fc0 & 0x0c) != 0x08 || (fc1 & 0x03) != 0x00)
@@ -765,14 +769,14 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
         hdrLen += 2;
     if (fc1 & 0x80)
         hdrLen += 4;
-    if (length <= hdrLen + 16) {
+    if (payloadLimit <= hdrLen + 16) {
         ++rxDataDropped;
         return;
     }
     const uint8_t *dst = frame + 4;
     const uint8_t *src = frame + 10;
     const uint8_t *body = frame + hdrLen;
-    const size_t bodyLen = length - hdrLen;
+    const size_t bodyLen = payloadLimit - hdrLen;
 
     uint16_t etherType = 0;
     const uint8_t *l3Payload = nullptr;
@@ -815,6 +819,7 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
     out[13] = uint8_t(etherType);
     memcpy(out + 14, l3Payload, l3Len);
 
+    // IOEthernetInterface::inputPacket() always takes ownership of pkt, even when returning 0.
     if (bsd->inputPacket(pkt, uint32_t(ethLen))) {
         ++rxDataDelivered;
         if (!(dst[0] & 1))
