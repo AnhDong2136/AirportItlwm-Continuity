@@ -946,6 +946,43 @@ iwm_rx_frame(struct iwm_softc *sc, mbuf_t m, int chanidx,
         return;
     }
     ni = ieee80211_find_rxnode(ic, wh);
+    // Adopt 802.11d Country IE from the associated AP when Intel AC 8260/8265 firmware stays on world code.
+    if (ic->ic_state == IEEE80211_S_RUN && ni == ic->ic_bss &&
+        (wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_MGT) {
+        const uint8_t subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
+        const bool isWorld = !sc->sc_fw_mcc[0] ||
+            (sc->sc_fw_mcc[0] == 'Z' && sc->sc_fw_mcc[1] == 'Z') ||
+            (sc->sc_fw_mcc[0] == '0' && sc->sc_fw_mcc[1] == '0') ||
+            (sc->sc_fw_mcc[0] == 'X' && sc->sc_fw_mcc[1] == '0');
+        if (isWorld && (subtype == IEEE80211_FC0_SUBTYPE_BEACON || subtype == IEEE80211_FC0_SUBTYPE_PROBE_RESP)) {
+            const size_t pktLen = mbuf_pkthdr_len(m);
+            if (!mbuf_next(m) && mbuf_len(m) >= pktLen && pktLen > 38U) {
+                const uint8_t *raw = mtod(m, const uint8_t *);
+                for (size_t off = 36U; off + 2U <= pktLen;) {
+                    const uint8_t id = raw[off];
+                    const uint8_t elen = raw[off + 1];
+                    if (off + 2U + elen > pktLen)
+                        break;
+                    if (id == IEEE80211_ELEMID_COUNTRY && elen >= 3U) {
+                        const char c0 = static_cast<char>(raw[off + 2]);
+                        const char c1 = static_cast<char>(raw[off + 3]);
+                        const bool validCC = (c0 >= 'A' && c0 <= 'Z') && (c1 >= 'A' && c1 <= 'Z') &&
+                            c0 != 'X' && !(c0 == 'Z' && c1 == 'Z');
+                        if (validCC) {
+                            sc->sc_fw_mcc[0] = c0;
+                            sc->sc_fw_mcc[1] = c1;
+                            sc->sc_fw_mcc[2] = '\0';
+                            sc->sc_fw_mcc_int = htole16((uint16_t(uint8_t(c0)) << 8) | uint8_t(c1));
+                            if (ic->ic_event_handler)
+                                (*ic->ic_event_handler)(ic, IEEE80211_EVT_COUNTRY_CODE_UPDATE, NULL);
+                        }
+                        break;
+                    }
+                    off += 2U + elen;
+                }
+            }
+        }
+    }
     // Non-MQ cards (8000-series AC 8260/8265) reorder A-MPDUs in net80211's ieee80211_input_ba();
     // running iwm_ccmp_decap() before BA reorder miscounts retransmits as CCMP replays/inputErrors,
     // while ieee80211_input_hwdecrypt() checks ExtIV & PN (including 11w mgmt) after BA reorder.

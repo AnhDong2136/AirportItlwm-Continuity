@@ -238,6 +238,42 @@ getFirmwareCountryCode()
     return com.sc_fw_mcc;
 }
 
+bool ItlIwm::
+requestHostRegulatoryCountry(const char *alpha2)
+{
+    if (!alpha2 ||
+        alpha2[0] < 'A' || alpha2[0] > 'Z' ||
+        alpha2[1] < 'A' || alpha2[1] > 'Z' ||
+        alpha2[0] == 'X' ||
+        (alpha2[0] == 'Z' && alpha2[1] == 'Z'))
+        return false;
+    IOWorkLoop *wl = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!wl || !gate)
+        return false;
+    if (!wl->inGate()) {
+        struct Request { const char *alpha2; bool queued; };
+        Request req = { alpha2, false };
+        gate->runAction(
+            [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
+                auto *r = static_cast<Request *>(arg1);
+                r->queued = static_cast<ItlIwm *>(arg0)->requestHostRegulatoryCountry(r->alpha2);
+                return kIOReturnSuccess;
+            }, this, &req);
+        return req.queued;
+    }
+    struct iwm_softc *sc = &com;
+    if (!sc->sc_nvm.lar_enabled || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
+        return false;
+    const bool currentWorld = !sc->sc_fw_mcc[0] ||
+        (sc->sc_fw_mcc[0] == 'Z' && sc->sc_fw_mcc[1] == 'Z') ||
+        (sc->sc_fw_mcc[0] == '0' && sc->sc_fw_mcc[1] == '0') ||
+        (sc->sc_fw_mcc[0] == 'X' && sc->sc_fw_mcc[1] == '0');
+    if (!currentWorld)
+        return false;
+    return iwm_send_update_mcc_cmd(sc, alpha2) == 0;
+}
+
 uint32_t ItlIwm::
 getTxQueueSize()
 {

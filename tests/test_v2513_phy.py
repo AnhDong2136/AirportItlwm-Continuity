@@ -320,12 +320,14 @@ struct apple80211_country_code_data {{
 }};
 
 struct ItlIwx {{
+    virtual ~ItlIwx() = default;
     std::vector<std::string> requested;
     bool requestHostRegulatoryCountry(const char *alpha2) {{
         requested.push_back(alpha2 ? std::string(alpha2) : std::string());
         return true;
     }}
 }};
+struct ItlIwm : ItlIwx {{}};
 struct AirportItlwmSkywalkInterface {{
     unsigned countryEvents = 0;
     void handleWCLEvent(int code, void *) {{
@@ -333,7 +335,7 @@ struct AirportItlwmSkywalkInterface {{
         ++countryEvents;
     }}
 }};
-#define OSDynamicCast(Type, ptr) static_cast<Type *>(ptr)
+#define OSDynamicCast(Type, ptr) dynamic_cast<Type *>(ptr)
 
 struct AirportItlwm {{
     char geo_location_cc[3] = {{}};

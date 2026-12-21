@@ -1252,6 +1252,8 @@ setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
             memcpy(geo_location_cc, data->cc, sizeof(geo_location_cc));
         if (auto *iwx = OSDynamicCast(ItlIwx, fHalService))
             iwx->requestHostRegulatoryCountry(reinterpret_cast<const char *>(data->cc));
+        else if (auto *iwm = OSDynamicCast(ItlIwm, fHalService))
+            iwm->requestHostRegulatoryCountry(reinterpret_cast<const char *>(data->cc));
         if (iwmAWDLInterface)
             iwmAWDLInterface->noteCountryCode(reinterpret_cast<const char *>(data->cc));
         if (geoChanged && fNetIf)
