@@ -298,6 +298,11 @@ private:
     uint32_t nativeWindowEnds;
     uint32_t nativeWindowErrors;
     uint32_t peerReachabilityChanges;
+    uint32_t nativeDataPeerNotifications;
+    uint32_t nativeDataPeerMisses;
+    uint32_t nativeDataPeerLockMisses;
+    uint32_t seqSetCalls;
+    uint32_t seqGetCalls;
 
     AirportAWDL::ServiceMergeCache serviceMerge;
 

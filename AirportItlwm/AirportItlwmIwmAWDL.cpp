@@ -65,7 +65,8 @@ static void iwmBridgePutLE16(uint8_t *p, uint16_t v)
 }
 
 static bool iwmBridgeAppendTLV18(uint8_t *dst, size_t *used, size_t cap,
-                                 uint8_t channel, uint8_t channelClass)
+                                 uint8_t channel, uint8_t channelClass,
+                                 uint8_t presence)
 {
     if (!dst || !used || !ItlAWDL::fixedScheduleChannel(channel))
         return false;
@@ -73,18 +74,26 @@ static bool iwmBridgeAppendTLV18(uint8_t *dst, size_t *used, size_t cap,
         128U : ItlAWDL::globalOperatingClass20(channel);
     if (!opClass)
         return false;
-    // Matches ItlAWDL::extendWithPeerTLVs TLV 18 wire layout (44 bytes total).
+    // Matches ItlIwx SyncEngine.hpp TLV 18 wire layout (44 bytes total, 41-byte payload).
     if (*used > cap || cap - *used < 44U)
         return false;
+    const uint8_t pres = (presence >= 1U && presence <= 16U) ? presence : 4U;
     uint8_t *p = dst + *used;
     p[0] = 18;
     iwmBridgePutLE16(p + 1, 41U);
-    static const uint8_t kHeader[6] = {15, 3, 0, 3, 0xff, 0xff};
-    memcpy(p + 3, kHeader, sizeof(kHeader));
+    p[3] = 15;
+    p[4] = 3;
+    p[5] = 0;
+    p[6] = uint8_t(pres - 1U);
+    p[7] = 0xff;
+    p[8] = 0xff;
     for (unsigned i = 0; i < 16U; ++i) {
         p[9 + 2U * i] = channel;
         p[10 + 2U * i] = opClass;
     }
+    p[41] = 0;
+    p[42] = 0;
+    p[43] = 0;
     *used += 44U;
     return true;
 }
@@ -137,25 +146,51 @@ static bool iwmBridgeCopyMbuf(mbuf_t pkt, uint8_t *dst, size_t wantLen, size_t *
     return copied == wantLen;
 }
 
-static void iwmBridgeEncodeScheduleTLV4(uint8_t sync[27], uint8_t channel, uint8_t classCode,
+static void iwmBridgeEncodeScheduleTLV4(uint8_t sync[73], uint8_t channel, uint8_t classCode,
                                         uint16_t awPeriod, uint16_t afPeriod,
-                                        const uint8_t masterAddr[6], uint8_t slotCount,
-                                        uint16_t remainingAW)
+                                        uint8_t presence, const uint8_t masterAddr[6],
+                                        uint16_t remainingAW, uint16_t awCounter)
 {
-    memset(sync, 0, 27);
-    sync[0] = channel;                      // next channel
-    iwmBridgePutLE16(sync + 1, remainingAW); // tx down counter
-    sync[3] = channel;                      // master channel
-    sync[4] = 0x10;                         // version 1.0
-    iwmBridgePutLE16(sync + 5, awPeriod ? awPeriod : 16U);
-    iwmBridgePutLE16(sync + 7, afPeriod ? afPeriod : 110U);
-    sync[9] = 0x03;                         // flags
-    sync[10] = 0;                           // reserved
-    sync[11] = classCode;                   // channel class (0=20MHz, 128=80MHz)
-    sync[12] = slotCount ? slotCount : 16U;
-    iwmBridgePutLE16(sync + 15, remainingAW);
+    memset(sync, 0, 73);
+    const uint16_t period = awPeriod ? awPeriod : 16U;
+    const uint16_t actionPeriod = afPeriod ? afPeriod : 110U;
+    const uint8_t pres = (presence >= 1U && presence <= 16U) ? presence : 4U;
+    const uint16_t eawTU = uint16_t(pres * period);
+    const uint16_t nextWindowTU = (remainingAW && remainingAW <= eawTU) ? remainingAW : period;
+    const uint32_t elapsedTU = uint32_t(eawTU) - nextWindowTU;
+    const uint8_t opClass = (classCode == 128U && channel > 14U) ?
+        128U : ItlAWDL::globalOperatingClass20(channel);
+    // Matches ItlIwx SyncEngine.hpp:652-670 full 73-byte TLV 4 wire layout.
+    sync[0] = channel;                          // next channel
+    iwmBridgePutLE16(sync + 1, nextWindowTU);   // tx down counter (TU to next EAW)
+    sync[3] = channel;                          // master channel
+    sync[4] = 0x00;                             // reserved (SyncEngine leaves 0)
+    iwmBridgePutLE16(sync + 5, period);         // AW period (TU)
+    iwmBridgePutLE16(sync + 7, actionPeriod);   // AF period (TU)
+    iwmBridgePutLE16(sync + 9, 0x1800U);        // flags (SyncEngine value)
+    iwmBridgePutLE16(sync + 11, period);        // guard / window length (TU)
+    iwmBridgePutLE16(sync + 13, period);        // window length (TU)
+    iwmBridgePutLE16(sync + 15, elapsedTU < period ? uint16_t(period - elapsedTU) : 0U);
+    for (unsigned i = 17; i < 21; ++i)
+        sync[i] = uint8_t(pres - 1U);
     if (masterAddr)
         memcpy(sync + 21, masterAddr, 6);
+    sync[27] = pres;
+    iwmBridgePutLE16(sync + 29, awCounter);
+    iwmBridgePutLE16(sync + 31, awCounter);
+    // Embedded 38-byte channel sequence (bytes 33..70; bytes 71..72 stay 0).
+    sync[33] = 15;
+    sync[34] = 3;
+    sync[35] = 0;
+    sync[36] = uint8_t(pres - 1U);
+    sync[37] = 0xff;
+    sync[38] = 0xff;
+    if (opClass) {
+        for (unsigned i = 0; i < 16U; ++i) {
+            sync[39 + 2U * i] = channel;
+            sync[40 + 2U * i] = opClass;
+        }
+    }
 }
 
 bool itlAWDLBuildAllowed()
@@ -373,6 +408,11 @@ bool AirportItlwmIwmAWDLInterface::init(IO80211Controller *controller, ether_add
     nativeWindowChannel = 0;
     nativeWindowStarts = nativeWindowEnds = nativeWindowErrors = 0;
     peerReachabilityChanges = 0;
+    nativeDataPeerNotifications = 0;
+    nativeDataPeerMisses = 0;
+    nativeDataPeerLockMisses = 0;
+    seqSetCalls = 0;
+    seqGetCalls = 0;
     serviceMerge = {};
     memset(txRing, 0, sizeof(txRing));
     txHead = txTail = txUsed = 0;
@@ -533,6 +573,11 @@ void AirportItlwmIwmAWDLInterface::publishDiag(bool force)
     setProperty("IwmAWDLWinEnds", nativeWindowEnds, 32);
     setProperty("IwmAWDLWinErrors", nativeWindowErrors, 32);
     setProperty("IwmAWDLPeerReach", peerReachabilityChanges, 32);
+    setProperty("IwmAWDLPeerNotify", nativeDataPeerNotifications, 32);
+    setProperty("IwmAWDLPeerMiss", nativeDataPeerMisses, 32);
+    setProperty("IwmAWDLLockMiss", nativeDataPeerLockMisses, 32);
+    setProperty("IwmAWDLSeqSet", seqSetCalls, 32);
+    setProperty("IwmAWDLSeqGet", seqGetCalls, 32);
 }
 
 SInt32 AirportItlwmIwmAWDLInterface::setInterfaceEnable(bool enable)
@@ -802,6 +847,10 @@ void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, 
         AirportAWDLSetNativeRxActivity(manager, now);
     }
     AirportAWDLUpdateNativeDataCounters(manager, &delta);
+    // Match ItlIwx: only RX unicast frames notify peerDiscoveredOnBothSide(), so unconfirmed
+    // TX never consumes the 50 ms throttle window or marks an unresponsive peer reachable.
+    if (transmit)
+        return;
     if (nowUS < lastPeerNotifyUS || nowUS - lastPeerNotifyUS >= 50000ULL) {
         if (AirportAWDLLockNativePeers(manager)) {
             uint8_t key[6];
@@ -817,13 +866,20 @@ void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, 
                         AirportAWDLIncrementNativeReachability(manager, current);
                         ++peerReachabilityChanges;
                     }
+                    ++nativeDataPeerNotifications;
                     notified = true;
+                } else {
+                    ++nativeDataPeerMisses;
                 }
+            } else {
+                ++nativeDataPeerMisses;
             }
             AirportAWDLUnlockNativePeers(manager);
             // Only consume the 50 ms throttle window when a real AWDL peer entry was updated.
             if (notified)
                 lastPeerNotifyUS = nowUS;
+        } else {
+            ++nativeDataPeerLockMisses;
         }
     }
 }
@@ -931,7 +987,9 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
             // IOEthernetInterface::inputPacket() always takes ownership of pkt, even when returning 0.
             if (bsd->inputPacket(pkt, uint32_t(ethLen))) {
                 ++rxDataDelivered;
-                if (iwmBridgeValidUnicast(dv.destination) && iwmBridgeValidUnicast(dv.source))
+                if (iwmBridgeValidUnicast(dv.destination) &&
+                    memcmp(dv.destination, address.octet, 6) == 0 &&
+                    iwmBridgeValidUnicast(dv.source))
                     notifyNativeDataPeer(dv.source, false, ethLen, iwmBridgeNowUS());
             } else {
                 ++rxDataDropped;
@@ -990,7 +1048,9 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
     // IOEthernetInterface::inputPacket() always takes ownership of pkt, even when returning 0.
     if (bsd->inputPacket(pkt, uint32_t(ethLen))) {
         ++rxDataDelivered;
-        if (iwmBridgeValidUnicast(dst) && iwmBridgeValidUnicast(src))
+        if (iwmBridgeValidUnicast(dst) &&
+            memcmp(dst, address.octet, 6) == 0 &&
+            iwmBridgeValidUnicast(src))
             notifyNativeDataPeer(src, false, ethLen, iwmBridgeNowUS());
     } else {
         ++rxDataDropped;
@@ -1033,26 +1093,42 @@ IOReturn AirportItlwmIwmAWDLInterface::buildSyncProbe(mbuf_t *packet, uint64_t n
     fixedChannel = activeCh;
     channelClass = activeClass;
 
-    // Keep TLV 4 and TLV 18 strictly aligned to the real hardware channel and width.
+    // Keep TLV 4 (73-byte SyncEngine layout) and TLV 18 strictly aligned to the live hardware
+    // channel and width on both PSF and MI/UMI frames.
+    const uint16_t awPeriod = uint16_t(syncParams.availability_window_period ?
+                                       syncParams.availability_window_period : 16U);
+    const uint16_t afPeriod = uint16_t(syncParams.synchronization_frame_period ?
+                                       syncParams.synchronization_frame_period : 110U);
+    const uint8_t presence = (presenceMode.mode >= 1U && presenceMode.mode <= 16U) ?
+        uint8_t(presenceMode.mode) : 4U;
+    const uint64_t awPeriodUS = uint64_t(awPeriod) * 1024ULL;
+    const uint64_t eawUS = awPeriodUS * presence;
+    const uint16_t awCounter = uint16_t(nowUS / awPeriodUS);
+    const uint64_t untilNextEAWUS = eawUS - (nowUS % eawUS);
+    const uint16_t nextWindowTU = uint16_t((untilNextEAWUS + 1023ULL) / 1024ULL);
+    const uint8_t *masterAddr = iwmBridgeValidUnicast(electionParams.master) ?
+        electionParams.master : address.octet;
+
     uint8_t tlvScratch[kMaxTemplateLen];
     size_t tlvUsed = 0;
     if (tlvs && tlvsLen <= sizeof(tlvScratch)) {
         memcpy(tlvScratch, tlvs, tlvsLen);
         tlvUsed = tlvsLen;
     }
-    if (isMI || isUMI)
-        (void)iwmBridgeAppendTLV18(tlvScratch, &tlvUsed, sizeof(tlvScratch), activeCh, activeClass);
+    (void)iwmBridgeAppendTLV18(tlvScratch, &tlvUsed, sizeof(tlvScratch),
+                               activeCh, activeClass, presence);
 
-    uint8_t syncBytes[27];
+    uint8_t syncBytes[73];
     iwmBridgeEncodeScheduleTLV4(
         syncBytes,
         activeCh,
         activeClass,
-        uint16_t(syncParams.availability_window_period),
-        uint16_t(syncParams.synchronization_frame_period),
-        address.octet,
-        16U,
-        uint16_t(syncParams.availability_window_length));
+        awPeriod,
+        afPeriod,
+        presence,
+        masterAddr,
+        nextWindowTU,
+        awCounter);
 
     uint8_t scratch[2048];
     ItlAWDL::LocalFrame req = {};
@@ -1552,6 +1628,7 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
         return kIOReturnSuccess;
     }
     case IoctlId::getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE: {
+        ++seqGetCalls;
         auto *d = static_cast<apple80211_awdl_sync_channel_sequence *>(data);
         if (nativeSequenceValid) {
             *d = nativeSequence;
@@ -1562,6 +1639,7 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
         return kIOReturnSuccess;
     }
     case IoctlId::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE: {
+        ++seqSetCalls;
         const auto *d = static_cast<const apple80211_awdl_sync_channel_sequence *>(data);
         channelSequence = *d;
         nativeSequence = *d;
@@ -1710,14 +1788,14 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
             if (at + total > d->payload_len)
                 return kIOReturnBadArgument;
             const uint8_t type = bytes[at];
-            // Strip macOS sync (4), legacy chanseq (2), and chanseq (18); buildSyncProbe emits
-            // a matching TLV 4 + TLV 18 for the real hardware channel and width.
-            if (type != 4 && type != 2 && type != 18 && miUsed + total <= kMaxTemplateLen) {
+            // Strip macOS sync (4), legacy chanseq (2), chanseq (18), and chanseq ext (32);
+            // buildSyncProbe emits a matching 73-byte TLV 4 + TLV 18 for the live hardware channel/width.
+            if (type != 4 && type != 2 && type != 18 && type != 32 && miUsed + total <= kMaxTemplateLen) {
                 memcpy(miTemplate + miUsed, bytes + at, total);
                 miUsed += total;
             }
             if (type != 4 && type != 2 && type != 5 && type != 18 && type != 24 && type != 21 &&
-                psfUsed + total <= kMaxTemplateLen) {
+                type != 32 && psfUsed + total <= kMaxTemplateLen) {
                 memcpy(staticTemplate + psfUsed, bytes + at, total);
                 psfUsed += total;
             }
@@ -1741,7 +1819,7 @@ IOReturn AirportItlwmIwmAWDLInterface::handle(IoctlId id, void *data)
             if (at + total > d->data_len)
                 break;
             const uint8_t type = d->data[at];
-            if (type != 4 && type != 2 && type != 18 && used + total <= kMaxTemplateLen) {
+            if (type != 4 && type != 2 && type != 18 && type != 32 && used + total <= kMaxTemplateLen) {
                 memcpy(umiTemplate + used, d->data + at, total);
                 used += total;
             }
