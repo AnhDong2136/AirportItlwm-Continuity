@@ -782,7 +782,7 @@ void AirportItlwmIwmAWDLInterface::notifyWindow(bool start, uint32_t channel, bo
 void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, bool transmit,
                                                         size_t ethBytes, uint64_t nowUS)
 {
-    if (!peerMac || !iwmBridgeValidUnicast(peerMac))
+    if (!peerMac || !iwmBridgeValidUnicast(peerMac) || memcmp(peerMac, address.octet, 6) == 0)
         return;
     auto *manager = AirportAWDLGetNativePeerManager(this);
     if (!manager || !manager->metaCast("IO80211AWDLPeerManager"))
@@ -804,6 +804,7 @@ void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, 
         if (AirportAWDLLockNativePeers(manager)) {
             uint8_t key[6];
             memcpy(key, peerMac, 6);
+            bool notified = false;
             if (OSObject *peer = AirportAWDLFindNativePeer(manager, key)) {
                 if (peer->metaCast("IO80211AWDLPeer")) {
                     const int previous = AirportAWDLNativePeerReachability(peer);
@@ -814,10 +815,13 @@ void AirportItlwmIwmAWDLInterface::notifyNativeDataPeer(const uint8_t *peerMac, 
                         AirportAWDLIncrementNativeReachability(manager, current);
                         ++peerReachabilityChanges;
                     }
+                    notified = true;
                 }
             }
             AirportAWDLUnlockNativePeers(manager);
-            lastPeerNotifyUS = nowUS;
+            // Only consume the 50 ms throttle window when a real AWDL peer entry was updated.
+            if (notified)
+                lastPeerNotifyUS = nowUS;
         }
     }
 }
@@ -899,6 +903,41 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
         ++rxDataDropped;
         return;
     }
+    // Primary path: AirportAWDL::parseDataMPDU handles plain AWDL IPv6, length-prefixed RFC 1042
+    // SNAP wrappers (sent by iPad/iPhone for Bonjour mDNS/AirDrop), A-MSDU, and trailing pad bytes.
+    AirportAWDL::DataBatch batch = {};
+    if (AirportAWDL::parseDataMPDU(frame, payloadLimit, batch, false) == AirportAWDL::ParseResult::Valid &&
+        batch.count > 0) {
+        for (unsigned i = 0; i < batch.count; ++i) {
+            const AirportAWDL::DataView &dv = batch.frames[i];
+            if (!dv.payload || dv.size == 0 || dv.size > 1500) {
+                ++rxDataDropped;
+                continue;
+            }
+            const size_t ethLen = 14 + dv.size;
+            mbuf_t pkt = iwmBridgeAllocMbuf(ethLen);
+            if (!pkt) {
+                ++rxDataDropped;
+                continue;
+            }
+            auto *out = static_cast<uint8_t *>(mbuf_data(pkt));
+            memcpy(out, dv.destination, 6);
+            memcpy(out + 6, dv.source, 6);
+            out[12] = 0x86;
+            out[13] = 0xdd;
+            memcpy(out + 14, dv.payload, dv.size);
+            // IOEthernetInterface::inputPacket() always takes ownership of pkt, even when returning 0.
+            if (bsd->inputPacket(pkt, uint32_t(ethLen))) {
+                ++rxDataDelivered;
+                if (iwmBridgeValidUnicast(dv.destination) && iwmBridgeValidUnicast(dv.source))
+                    notifyNativeDataPeer(dv.source, false, ethLen, iwmBridgeNowUS());
+            } else {
+                ++rxDataDropped;
+            }
+        }
+        return;
+    }
+
     const uint8_t *dst = frame + 4;
     const uint8_t *src = frame + 10;
     const uint8_t *body = frame + hdrLen;
@@ -919,7 +958,8 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
         l3Payload = body + 16;
         l3Len = bodyLen - 16;
     } else if (bodyLen >= 8 && body[0] == 0xaa && body[1] == 0xaa && body[2] == 0x03 &&
-               body[3] == 0x00 && body[4] == 0x00 && body[5] == 0x00) {
+               body[3] == 0x00 && body[4] == 0x00 && body[5] == 0x00 &&
+               iwmBridgeBE16(body + 6) >= 0x0600) {
         etherType = iwmBridgeBE16(body + 6);
         l3Payload = body + 8;
         l3Len = bodyLen - 8;
@@ -948,7 +988,7 @@ void AirportItlwmIwmAWDLInterface::observeDataFrame(const uint8_t *frame, size_t
     // IOEthernetInterface::inputPacket() always takes ownership of pkt, even when returning 0.
     if (bsd->inputPacket(pkt, uint32_t(ethLen))) {
         ++rxDataDelivered;
-        if (!(dst[0] & 1))
+        if (iwmBridgeValidUnicast(dst) && iwmBridgeValidUnicast(src))
             notifyNativeDataPeer(src, false, ethLen, iwmBridgeNowUS());
     } else {
         ++rxDataDropped;
@@ -1186,7 +1226,7 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
     }
     memcpy(mbuf_data(outMbuf), outFrame, totalLen);
     ++txBuiltCount;
-    if (!(dstMac[0] & 1))
+    if (iwmBridgeValidUnicast(dstMac))
         notifyNativeDataPeer(dstMac, true, ethLen, iwmBridgeNowUS());
     *packet = outMbuf;
     return kIOReturnSuccess;
