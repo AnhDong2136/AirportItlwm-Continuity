@@ -174,6 +174,11 @@ IOReturn AirportItlwmSkywalkInterface::wclCountryUpdateGated(
                             awdl, reinterpret_cast<const char *>(preCountry.cc));
                     }
                     awdl->release();
+                } else {
+                    AirportWCL::notifyIwmAWDLCountry(
+                        update->controller,
+                        reinterpret_cast<const char *>(preCountry.cc),
+                        APPLE80211_M_COUNTRY_CODE_CHANGED);
                 }
             } else if (haveNonWorldCountry) {
                 // Arm a delayed fallback in case WCL updates via IOC 51 without re-reading IOC 449.
@@ -202,6 +207,14 @@ IOReturn AirportItlwmSkywalkInterface::wclCountryUpdateGated(
                         awdl, reinterpret_cast<const char *>(country.cc));
             }
             awdl->release();
+        } else {
+            apple80211_country_code_data country = {};
+            if (update->controller->getCOUNTRY_CODE(
+                    static_cast<OSObject *>(update->interface), &country) == kIOReturnSuccess)
+                AirportWCL::notifyIwmAWDLCountry(
+                    update->controller,
+                    reinterpret_cast<const char *>(country.cc),
+                    APPLE80211_M_COUNTRY_CODE_CHANGED);
         }
 #endif
     }
@@ -473,7 +486,8 @@ bool AirportItlwmSkywalkInterface::completeWCLScanFromCache(const AirportWCL::Sc
     }
     bool skipLiveScan = directed ||
         (instance && instance->awdlInterface &&
-         instance->awdlInterface->continuityMediaActive());
+         instance->awdlInterface->continuityMediaActive()) ||
+        AirportWCL::iwmAWDLContinuityMediaActive(instance);
 #ifdef KERNEL
     if (!skipLiveScan && bulkTraffic)
         skipLiveScan = true;
@@ -983,6 +997,8 @@ void AirportItlwmSkywalkInterface::finishWCLJoin(uint16_t status, uint16_t reaso
 #ifdef KERNEL
         if (instance && instance->awdlInterface)
             instance->awdlInterface->notifyInfrastructureReady();
+        else
+            AirportWCL::notifyIwmAWDLInfrastructureReady(instance);
 #endif
     } else {
         portAuthorized = false;
@@ -1320,6 +1336,8 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
 #ifdef KERNEL
             if (ic->ic_state == IEEE80211_S_RUN && instance && instance->awdlInterface)
                 instance->awdlInterface->notifyInfrastructureReady();
+            else if (ic->ic_state == IEEE80211_S_RUN)
+                AirportWCL::notifyIwmAWDLInfrastructureReady(instance);
 #endif
             break;
         case IEEE80211_EVT_STA_ASSOC_DONE:
@@ -1769,8 +1787,9 @@ IOReturn AirportItlwmSkywalkInterface::setSCAN_CONTROL(apple80211_scan_control_p
 #endif
     ieee80211com *ic = fHalService ? fHalService->get80211Controller() : nullptr;
     if (scanPending && ic && ic->ic_state == IEEE80211_S_RUN) {
-        bool suppressActiveScan = instance && instance->awdlInterface &&
-            instance->awdlInterface->continuityMediaActive();
+        bool suppressActiveScan = (instance && instance->awdlInterface &&
+            instance->awdlInterface->continuityMediaActive()) ||
+            AirportWCL::iwmAWDLContinuityMediaActive(instance);
 #ifdef KERNEL
         if (!suppressActiveScan && portAuthorized && ic->ic_bss &&
             !AirportWCL::hasDirectedSSID(wclScanRequest)) {

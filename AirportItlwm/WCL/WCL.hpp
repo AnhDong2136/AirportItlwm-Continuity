@@ -1384,6 +1384,41 @@ template <typename U>
 inline bool isDirectAWDLResyncImpl(const U *, Tag0) {
     return false;
 }
+
+template <typename C>
+inline auto iwmAWDLContinuityMediaActiveImpl(C *controller, Tag1)
+    -> decltype(controller->iwmAWDLInterface->continuityMediaActive()) {
+    return controller->iwmAWDLInterface &&
+        controller->iwmAWDLInterface->continuityMediaActive();
+}
+template <typename C>
+inline bool iwmAWDLContinuityMediaActiveImpl(C *, Tag0) {
+    return false;
+}
+
+template <typename C>
+inline auto notifyIwmAWDLInfrastructureReadyImpl(C *controller, Tag1)
+    -> decltype(controller->iwmAWDLInterface->notifyInfrastructureReady(), void()) {
+    if (controller->iwmAWDLInterface)
+        controller->iwmAWDLInterface->notifyInfrastructureReady();
+}
+template <typename C>
+inline void notifyIwmAWDLInfrastructureReadyImpl(C *, Tag0) {}
+
+template <typename C>
+inline auto notifyIwmAWDLCountryImpl(C *controller, const char *cc, unsigned countryMsg, Tag1)
+    -> decltype(controller->iwmAWDLInterface->noteCountryCode(cc), void()) {
+    auto awdl = controller->iwmAWDLInterface;
+    if (awdl) {
+        awdl->retain();
+        awdl->noteCountryCode(cc);
+        awdl->postMessage(countryMsg, nullptr, 0, false);
+        awdl->postMessage(ChannelSpecQueryCompleted, nullptr, 0, false);
+        awdl->release();
+    }
+}
+template <typename C>
+inline void notifyIwmAWDLCountryImpl(C *, const char *, unsigned, Tag0) {}
 }
 
 template <typename T>
@@ -1418,6 +1453,23 @@ inline void noteAWDLDriverResetOnController(C *controller) {
 template <typename U>
 inline bool isDirectAWDLResync(const U *update) {
     return Detail::isDirectAWDLResyncImpl(update, Detail::Tag1{});
+}
+
+template <typename C>
+inline bool iwmAWDLContinuityMediaActive(C *controller) {
+    return controller && Detail::iwmAWDLContinuityMediaActiveImpl(controller, Detail::Tag1{});
+}
+
+template <typename C>
+inline void notifyIwmAWDLInfrastructureReady(C *controller) {
+    if (controller)
+        Detail::notifyIwmAWDLInfrastructureReadyImpl(controller, Detail::Tag1{});
+}
+
+template <typename C>
+inline void notifyIwmAWDLCountry(C *controller, const char *cc, unsigned countryMsg) {
+    if (controller && cc)
+        Detail::notifyIwmAWDLCountryImpl(controller, cc, countryMsg, Detail::Tag1{});
 }
 
 struct SplitScanSlot {

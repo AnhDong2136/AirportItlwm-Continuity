@@ -1029,8 +1029,9 @@ setSCAN_REQ(struct apple80211_scan_data *sd)
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
     if (ic->ic_state == IEEE80211_S_RUN &&
         AirportWCL::isHiddenSSID(sd->ssid, sd->ssid_len) &&
-        instance && instance->awdlInterface &&
-        instance->awdlInterface->continuityMediaActive()) {
+        ((instance && instance->awdlInterface &&
+          instance->awdlInterface->continuityMediaActive()) ||
+         AirportWCL::iwmAWDLContinuityMediaActive(instance))) {
         if (scanSource) {
             scanSource->setTimeoutMS(10);
             scanSource->enable();
