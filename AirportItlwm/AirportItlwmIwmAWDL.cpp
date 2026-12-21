@@ -1006,9 +1006,9 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
 // ---------------------------------------------------------------------------
 // IO80211AWDLProtocol IOCTLs (gated + diagnosed)
 // ---------------------------------------------------------------------------
-static const char *iwmIoctlName(AirportItlwmIwmAWDLInterface::IoctlId id)
+const char *AirportItlwmIwmAWDLInterface::ioctlName(IoctlId id)
 {
-    static const char *const kNames[static_cast<unsigned>(AirportItlwmIwmAWDLInterface::IoctlId::Count)] = {
+    static const char *const kNames[static_cast<unsigned>(IoctlId::Count)] = {
         "getSSID",
         "getCHANNEL",
         "getBSSID",
@@ -1074,7 +1074,7 @@ static const char *iwmIoctlName(AirportItlwmIwmAWDLInterface::IoctlId id)
         "setAWDL_RTG_PEER_STATS_CONFIG",
     };
     const unsigned idx = static_cast<unsigned>(id);
-    return idx < static_cast<unsigned>(AirportItlwmIwmAWDLInterface::IoctlId::Count) ? kNames[idx] : "unknown";
+    return idx < static_cast<unsigned>(IoctlId::Count) ? kNames[idx] : "unknown";
 }
 
 void AirportItlwmIwmAWDLInterface::recordIoctl(IoctlId id, IOReturn ret)
@@ -1092,10 +1092,10 @@ void AirportItlwmIwmAWDLInterface::recordIoctl(IoctlId id, IOReturn ret)
         ioctlFailed |= bit;
     if (newSeen || newUnsup || newFail) {
         char last[96];
-        snprintf(last, sizeof(last), "%s=0x%x", iwmIoctlName(id), unsigned(ret));
+        snprintf(last, sizeof(last), "%s=0x%x", ioctlName(id), unsigned(ret));
         setProperty("IwmAWDLIoctlLast", last);
         if (newUnsup || newFail)
-            XYLog("[iwm-awdl] ioctl %s -> 0x%x\n", iwmIoctlName(id), unsigned(ret));
+            XYLog("[iwm-awdl] ioctl %s -> 0x%x\n", ioctlName(id), unsigned(ret));
         publishDiag(true);
     }
 }

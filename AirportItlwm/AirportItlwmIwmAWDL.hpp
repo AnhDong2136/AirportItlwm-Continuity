@@ -208,6 +208,7 @@ private:
     };
     static_assert(static_cast<unsigned>(IoctlId::Count) <= 64, "IoctlId bitmask must fit uint64_t");
 
+    static const char *ioctlName(IoctlId id);
     IOReturn request(IoctlId id, void *data);
     IOReturn handle(IoctlId id, void *data);
     void recordIoctl(IoctlId id, IOReturn ret);
