@@ -581,7 +581,7 @@ struct iwm_awdl_state {
     uint64_t recover_until_us;
     uint64_t sta_pause_until_us;
     uint8_t tx_is_udata[IWM_TX_RING_COUNT];
-    uint8_t rx_data_buf[2052];
+    uint8_t rx_data_buf[IWM_RBUF_SIZE + 4];
 };
 
 struct iwm_softc {

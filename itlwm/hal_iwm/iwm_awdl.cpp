@@ -1263,8 +1263,15 @@ iwm_awdl_rx_observe(struct iwm_softc *sc, mbuf_t m, int chanidx, int rssiDbm)
         // observeDataFrame parses with includesFCS=true (subtracts 4 trailing bytes), matching ItlIwx.
         if (toUsUnicast || (fromPeer && isMulticastDa)) {
             const size_t total = mbuf_pkthdr_len(m);
-            if (total >= 24 && total + 4 <= sizeof(sc->sc_awdl.rx_data_buf) &&
-                mbuf_copydata(m, 0, total, sc->sc_awdl.rx_data_buf) == 0) {
+            if (total + 4 > sizeof(sc->sc_awdl.rx_data_buf)) {
+                static uint8_t oversizeLogs = 0;
+                if (oversizeLogs < 4U) {
+                    ++oversizeLogs;
+                    XYLog("[iwm-awdl] rx data oversize total=%zu buf=%zu\n",
+                          total, sizeof(sc->sc_awdl.rx_data_buf));
+                }
+            } else if (total >= 24 &&
+                       mbuf_copydata(m, 0, total, sc->sc_awdl.rx_data_buf) == 0) {
                 memset(sc->sc_awdl.rx_data_buf + total, 0, 4);
                 itlAWDLObserveData(getController(), sc->sc_awdl.rx_data_buf, total + 4);
                 if (toUsUnicast)

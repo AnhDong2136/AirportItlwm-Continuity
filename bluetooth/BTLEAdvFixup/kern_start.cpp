@@ -543,13 +543,13 @@ static IOReturn sendLegacy42Translation(void *that, IOService *provider, Standar
         // sending 0x2005/0x2006 so Intel BT 4.2 (8087:0A2B) leaves Advertising state first.
         if (isDisable && i + 1 < batch.cmdCount) {
             if (interruptPipe) {
-                for (unsigned waitMs = 0; waitMs < 15; ++waitMs) {
+                for (unsigned waitMs = 0; waitMs < 25; ++waitMs) {
                     if (__atomic_load_n(&legacy42AdvEnableAckSeq, __ATOMIC_ACQUIRE) != ackBefore)
                         break;
                     IOSleep(1);
                 }
             } else {
-                IOSleep(3);
+                IOSleep(5);
             }
         }
     }
