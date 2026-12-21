@@ -479,6 +479,10 @@ bool AirportItlwm::start(IOService *provider)
     } else if (OSDynamicCast(ItlIwm, fHalService) && itlAWDLBuildAllowed()) {
         const bool awdlOk = startIwmAWDLInterface();
         setProperty("IwmAWDLInterfaceAttached", awdlOk);
+        if (awdlOk) {
+            setProperty("LLWInterfaceAttached", startIwmLLWInterface());
+            if (awdlBSD) awdlBSD->registerService();
+        }
     }
 #endif
     return true;
@@ -489,6 +493,8 @@ void AirportItlwm::stop(IOService *provider)
     XYLog("%s\n", __PRETTY_FUNCTION__);XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
 #if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
+    if (iwmAWDLInterface)
+        stopIwmLLWInterface();
     stopLLWInterface();
     stopAWDLInterface();
     stopIwmAWDLInterface();
@@ -812,7 +818,9 @@ IOReturn AirportItlwm::outputStart(IONetworkInterface *interface, IOOptionBits o
         return iwmAWDLInterface ? iwmAWDLInterface->submitOutputPackets() : kIOReturnNoResources;
     }
     if (interface == llwBSD) {
-        return awdlInterface ? awdlInterface->submitOutputPackets(true) : kIOReturnNoResources;
+        if (awdlInterface)
+            return awdlInterface->submitOutputPackets(true);
+        return iwmAWDLInterface ? iwmAWDLInterface->submitOutputPackets() : kIOReturnNoResources;
     }
 #endif
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;

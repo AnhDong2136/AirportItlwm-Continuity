@@ -15,6 +15,7 @@
 
 class ItlIwm;
 class AirportItlwmEthernetInterface;
+class AirportItlwmLLWInterface;
 
 bool itlAWDLBuildAllowed();
 
@@ -34,6 +35,14 @@ public:
     SInt32 setInterfaceEnable(bool) override;
     IOReturn setMulticastAddresses(const ether_addr *, unsigned) override { return kIOReturnSuccess; }
     void bindBSD(AirportItlwmEthernetInterface *interface) { bsd = interface; }
+    void bindLLW(AirportItlwmLLWInterface *interface, AirportItlwmEthernetInterface *legacyBSD) {
+        llwInterface = interface;
+        llwBSD = legacyBSD;
+    }
+    IOReturn enqueueLLWFrame(mbuf_t packet);
+    bool continuityMediaActive() const;
+    void notifyInfrastructureReady();
+    void noteAWDLDriverReset();
     IOReturn submitOutputPackets();
     void noteCountryCode(const char *cc);
 
@@ -125,19 +134,113 @@ private:
 
     void updateLinkState(bool up);
     void syncNativeReady(bool ready);
+    void syncLLWLinkState();
+    void publishDiag(bool force = false);
     void tick();
     void drainTxQueue();
     void notifyNativeDataPeer(const uint8_t *peerMac, bool transmit, size_t ethBytes, uint64_t nowUS);
 
+    enum class IoctlId : unsigned {
+        getSSID = 0,
+        getCHANNEL,
+        getBSSID,
+        getSTATE,
+        getAWDL_SYNC_PARAMS,
+        getAWDL_SYNC_ENABLED,
+        getAWDL_EXTENSION_STATE_MACHINE_PARAMETERS,
+        getAWDL_ELECTION_ID,
+        getAWDL_ELECTION_METRIC,
+        getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE,
+        getPEER_CACHE_MAXIMUM_SIZE,
+        getAWDL_MASTER_CHANNEL,
+        getAWDL_SYNC_STATE,
+        getAWDL_ELECTION_RSSI_THRESHOLDS,
+        getAWDL_PRESENCE_MODE,
+        getAWDL_ELECTION_PARAMS,
+        getAWDL_DEVICE_CAPABILITIES,
+        getAWDL_SECONDARY_MASTER_CHANNEL,
+        getAWDL_AF_TX_MODE,
+        getAWDL_MIN_RATE,
+        getAWDL_ENCRYPTION_TYPE,
+        getAWDL_TXCAL_PERIOD,
+        getAWDL_DEV_STATS,
+        getAWDL_DFSP_CONFIG,
+        getAWDL_CCA,
+        getAWDL_AF_SECONDARY_PAYLOAD_CAPABILITIES,
+        getLLW_PARAMS,
+        setSSID,
+        setCHANNEL,
+        setAWDL_SYNC_PARAMS,
+        setAWDL_SYNC_ENABLED,
+        setAWDL_EXTENSION_STATE_MACHINE_PARAMETERS,
+        setAWDL_ELECTION_ID,
+        setAWDL_BSSID,
+        setAWDL_ELECTION_METRIC,
+        setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE,
+        setAWDL_MASTER_CHANNEL,
+        setAWDL_SYNC_STATE,
+        setAWDL_ELECTION_RSSI_THRESHOLDS,
+        setAWDL_PRESENCE_MODE,
+        setPEER_CACHE_CONTROL,
+        setAWDL_OOB_REQUEST,
+        setAWDL_SYNC_FRAME_TEMPLATE,
+        setAWDL_ELECTION_PARAMS,
+        setAWDL_PEER_TRAFFIC_REGISTRATION,
+        setAWDL_SECONDARY_MASTER_CHANNEL,
+        setAWDL_AF_TX_MODE,
+        setAWDL_MIN_RATE,
+        setAWDL_ENCRYPTION_KEYS,
+        setAWDL_ENCRYPTION_TYPE,
+        setAWDL_OOB_AUTO_REQUEST,
+        setAWDL_TXCAL_PERIOD,
+        setAWDL_AWDL_ADVERTISERS,
+        setAWDL_DFSP_CONFIG,
+        setAWDL_DFSP_UCSA_CONFIG,
+        setCOMPANION_SKYWALK_IF_CREATE,
+        setAWDL_OOB_SEC_PAYLOAD_REQUEST,
+        setLLW_PARAMS,
+        setTX_RATE,
+        setP2P_COEX_PROTECTION,
+        setPSF_DWELL,
+        setAWDL_CONFIG,
+        setAWDL_RTG_PEER_STATS_CONFIG,
+        Count
+    };
+    static_assert(static_cast<unsigned>(IoctlId::Count) <= 64, "IoctlId bitmask must fit uint64_t");
+
+    IOReturn request(IoctlId id, void *data);
+    IOReturn handle(IoctlId id, void *data);
+    void recordIoctl(IoctlId id, IOReturn ret);
+    IOReturn handleCompanionSkywalkCreate(apple80211_companion_skywalk_if_create *data);
+    IOReturn handleGetLLWParams(apple80211_llw_params *out);
+    IOReturn handleSetLLWParams(const apple80211_llw_params *in);
+
     ItlIwm *radio;
     AirportItlwmEthernetInterface *bsd;
+    AirportItlwmLLWInterface *llwInterface;
+    AirportItlwmEthernetInterface *llwBSD;
     IOTimerEventSource *timer;
     ether_addr address;
     bool interfaceEnabled;
     bool linkUp;
     bool nativeSyncReady;
     bool stopping;
+    bool llwActive;
+    bool llwLinkUp;
+    bool llwParamsConfigured;
+    bool llwParamsEnabled;
+    bool nativeSequenceValid;
     int reportedLinkQuality;
+    uint32_t llwCreateRequests;
+    uint32_t llwDestroyRequests;
+    uint32_t llwParamsGetCalls;
+    uint32_t llwParamsSetCalls;
+    uint32_t setEnableCalls;
+    SInt32 setEnableLast;
+    uint64_t ioctlSeen;
+    uint64_t ioctlUnsupported;
+    uint64_t ioctlFailed;
+    uint32_t ioctlCalls;
 
     // Requested AWDL parameters from IO80211AWDLPeerManager
     bool syncEnabled;
@@ -149,12 +252,14 @@ private:
     apple80211_awdl_election_id electionId;
     apple80211_awdl_election_metric electionMetric;
     apple80211_awdl_sync_channel_sequence channelSequence;
+    apple80211_awdl_sync_channel_sequence nativeSequence;
     apple80211_awdl_master_channel masterChannel;
     apple80211_awdl_secondary_master_channel secondaryMasterChannel;
     apple80211_awdl_election_rssi_thresholds rssiThresholds;
     apple80211_awdl_presence_mode presenceMode;
     apple80211_awdl_election_params electionParams;
     apple80211_awdl_af_tx_mode afTxMode;
+    apple80211_llw_params llwParams;
     uint8_t minRateMbps;
 
     // MI / PSF frame template and one-shot UMI request

@@ -15,6 +15,7 @@
 class ItlIwx;
 class AirportItlwmEthernetInterface;
 class AirportItlwmAWDLInterface;
+class AirportItlwmIwmAWDLInterface;
 class IOSkywalkPacket;
 class IOSkywalkPacketBufferPool;
 class IOSkywalkTxSubmissionQueue;
@@ -25,6 +26,7 @@ class AirportItlwmLLWInterface : public IO80211InfraInterface {
     OSDeclareDefaultStructors(AirportItlwmLLWInterface)
 public:
     bool initWithAWDL(IO80211Controller *, AirportItlwmAWDLInterface *, const ether_addr *);
+    bool initWithIwmAWDL(IO80211Controller *, AirportItlwmIwmAWDLInterface *, const ether_addr *);
     bool start(IOService *) override;
     void stop(IOService *) override;
     void free() override;
@@ -54,6 +56,7 @@ private:
     ether_addr address;
     uint8_t llwUniqueID[10];
     AirportItlwmAWDLInterface *awdlParent;
+    AirportItlwmIwmAWDLInterface *iwmAwdlParent;
     bool enabledState;
     bool skywalkRegistered;
     IOSkywalkPacketBufferPool *skywalkPool;

@@ -205,6 +205,7 @@ struct AirportItlwmLLWInterface : IO80211InfraInterface {{
     bool skywalkRegistered = true;
     bool enabledState = false;
     AirportItlwmAWDLInterface *awdlParent = nullptr;
+    struct IwmAWDLParentStub {{ IOReturn enqueueLLWFrame(mbuf_t m) {{ delete m; return kIOReturnSuccess; }} }} *iwmAwdlParent = nullptr;
     IOSkywalkPacketBufferPool *skywalkPool = nullptr;
     IOSkywalkTxSubmissionQueue *txSubQueue = nullptr;
     IOSkywalkTxCompletionQueue *txCompQueue = nullptr;

@@ -89,6 +89,10 @@ public:
     void stopAWDLInterface();
     bool startIwmAWDLInterface();
     void stopIwmAWDLInterface();
+    bool startIwmLLWInterface();
+    static void completeIwmLLWRegistrationCall(thread_call_param_t, thread_call_param_t);
+    void completeIwmLLWRegistration();
+    void stopIwmLLWInterface();
     bool startLLWInterface();
     void stopLLWInterface();
     bool scheduleLLWRegistration();

@@ -153,6 +153,7 @@ struct AirportItlwmLLWInterface : OSObject {{
     bool skywalkRegistered = true;
     bool enabledState = true;
     AirportItlwmAWDLInterface *awdlParent = nullptr;
+    struct IwmAWDLParentStub {{ IOReturn enqueueLLWFrame(mbuf_t m) {{ delete m; return kIOReturnSuccess; }} }} *iwmAwdlParent = nullptr;
     IOSkywalkPacketBufferPool *skywalkPool = nullptr;
     IOSkywalkTxSubmissionQueue *txSubQueue = nullptr;
     IOSkywalkTxCompletionQueue *txCompQueue = nullptr;

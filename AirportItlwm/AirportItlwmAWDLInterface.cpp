@@ -37,6 +37,36 @@ bool AirportItlwmLLWInterface::initWithAWDL(IO80211Controller *controller,
     memcpy(llwUniqueID, "llw0", 4);
     memcpy(llwUniqueID + 4, mac->octet, 6);
     awdlParent = parent;
+    iwmAwdlParent = nullptr;
+    enabledState = false;
+    skywalkRegistered = false;
+    skywalkPool = nullptr;
+#ifdef KERNEL
+    OSSafeReleaseNULL(gLLWTxPool);
+#endif
+    txSubQueue = nullptr;
+    txCompQueue = nullptr;
+    rxCompQueue = nullptr;
+    queueWorkLoop = nullptr;
+    skywalkTxPackets = skywalkTxDropped = skywalkRxPackets = skywalkRxDropped = 0;
+    setInterfaceRole(APPLE80211_VIF_LOW_LATENCY);
+    setLowLatencyEnabled(true);
+    setInitMacAddress(address);
+    setParentInterface(parent);
+    return true;
+}
+
+bool AirportItlwmLLWInterface::initWithIwmAWDL(IO80211Controller *controller,
+                                               AirportItlwmIwmAWDLInterface *parent,
+                                               const ether_addr *mac)
+{
+    if (!controller || !parent || !mac || !unicastAddress(mac->octet)) return false;
+    if (!IO80211InfraInterface::init()) return false;
+    address = *mac;
+    memcpy(llwUniqueID, "llw0", 4);
+    memcpy(llwUniqueID + 4, mac->octet, 6);
+    awdlParent = nullptr;
+    iwmAwdlParent = parent;
     enabledState = false;
     skywalkRegistered = false;
     skywalkPool = nullptr;
@@ -65,6 +95,7 @@ void AirportItlwmLLWInterface::stop(IOService *provider)
     deregisterSkywalk();
     enabledState = false;
     awdlParent = nullptr;
+    iwmAwdlParent = nullptr;
     IO80211InfraInterface::stop(provider);
 }
 
@@ -72,6 +103,7 @@ void AirportItlwmLLWInterface::free()
 {
     deregisterSkywalk();
     awdlParent = nullptr;
+    iwmAwdlParent = nullptr;
     IO80211InfraInterface::free();
 }
 
@@ -202,7 +234,7 @@ unsigned int AirportItlwmLLWInterface::txSubmissionAction(OSObject *owner,
     if (!self || !packets || !packetCount) return 0;
     for (unsigned int i = 0; i < packetCount; ++i) {
         IOSkywalkPacket *pkt = packets[i];
-        if (!pkt || !self->awdlParent) {
+        if (!pkt || (!self->awdlParent && !self->iwmAwdlParent)) {
             ++self->skywalkTxDropped;
             continue;
         }
@@ -224,7 +256,10 @@ unsigned int AirportItlwmLLWInterface::txSubmissionAction(OSObject *owner,
             continue;
         }
         memcpy(mbuf_data(m), base + off, len);
-        if (self->awdlParent->enqueueLLWFrame(m) == kIOReturnSuccess)
+        const IOReturn enqueued = self->awdlParent ?
+            self->awdlParent->enqueueLLWFrame(m) :
+            self->iwmAwdlParent->enqueueLLWFrame(m);
+        if (enqueued == kIOReturnSuccess)
             ++self->skywalkTxPackets;
         else
             ++self->skywalkTxDropped;
