@@ -127,8 +127,9 @@ public:
 private:
     static constexpr size_t kMaxTemplateLen = 1828;
     static constexpr size_t kTxRingCapacity = 32;
+    static constexpr size_t kMaxEthFrameLen = 1514;
     struct TxSlot {
-        mbuf_t packet;
+        uint8_t bytes[kMaxEthFrameLen];
         uint16_t length;
     };
 

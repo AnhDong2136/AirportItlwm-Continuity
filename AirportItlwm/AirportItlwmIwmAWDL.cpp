@@ -77,11 +77,39 @@ static bool iwmBridgeValidUnicast(const uint8_t *addr)
 static mbuf_t iwmBridgeAllocMbuf(size_t len)
 {
     mbuf_t m = nullptr;
-    if (mbuf_allocpacket(MBUF_DONTWAIT, len, nullptr, &m) != 0 || !m)
+    unsigned chunks = 1;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, len, &chunks, &m) != 0 || !m)
         return nullptr;
+    if (mbuf_next(m) || !mbuf_data(m) || mbuf_maxlen(m) < len) {
+        mbuf_freem(m);
+        return nullptr;
+    }
     mbuf_setlen(m, len);
     mbuf_pkthdr_setlen(m, len);
     return m;
+}
+
+static bool iwmBridgeCopyMbuf(mbuf_t pkt, uint8_t *dst, size_t wantLen, size_t *nullSegOut = nullptr)
+{
+    if (!pkt || !dst || wantLen == 0)
+        return false;
+    size_t copied = 0;
+    for (mbuf_t cur = pkt; cur && copied < wantLen; cur = mbuf_next(cur)) {
+        const size_t segLen = mbuf_len(cur);
+        if (segLen == 0)
+            continue;
+        const void *segData = mbuf_data(cur);
+        if (!segData) {
+            if (nullSegOut)
+                *nullSegOut = segLen;
+            return false;
+        }
+        const size_t rem = wantLen - copied;
+        const size_t take = segLen < rem ? segLen : rem;
+        memcpy(dst + copied, segData, take);
+        copied += take;
+    }
+    return copied == wantLen;
 }
 
 static void iwmBridgeEncodeScheduleTLV4(uint8_t sync[27], uint8_t channel, uint8_t classCode,
@@ -342,15 +370,9 @@ bool AirportItlwmIwmAWDLInterface::start(IOService *provider)
 
 void AirportItlwmIwmAWDLInterface::drainTxQueue()
 {
-    while (txUsed > 0) {
-        mbuf_t m = txRing[txHead].packet;
-        txRing[txHead].packet = nullptr;
-        txRing[txHead].length = 0;
-        txHead = (txHead + 1) % kTxRingCapacity;
-        --txUsed;
-        if (m)
-            mbuf_freem(m);
-    }
+    txHead = 0;
+    txTail = 0;
+    txUsed = 0;
 }
 
 void AirportItlwmIwmAWDLInterface::stop(IOService *provider)
@@ -535,18 +557,33 @@ IOReturn AirportItlwmIwmAWDLInterface::enqueueLLWFrame(mbuf_t packet)
 {
     if (!packet)
         return kIOReturnBadArgument;
+    if (radio && radio->getMainWorkLoop() && !radio->getMainWorkLoop()->inGate()) {
+        return radio->getMainCommandGate()->runAction(
+            [](OSObject *, void *arg, void *pkt, void *, void *) -> IOReturn {
+                return static_cast<AirportItlwmIwmAWDLInterface *>(arg)->enqueueLLWFrame(
+                    static_cast<mbuf_t>(pkt));
+            }, this, packet);
+    }
     if (stopping || !interfaceEnabled || txUsed >= kTxRingCapacity) {
         mbuf_freem(packet);
         ++txDroppedCount;
         return stopping || !interfaceEnabled ? kIOReturnNotReady : kIOReturnNoResources;
     }
     const size_t total = mbuf_pkthdr_len(packet);
-    if (total < 14 || total > 1514) {
+    if (total < 14 || total > kMaxEthFrameLen) {
         mbuf_freem(packet);
         ++txDroppedCount;
         return kIOReturnBadArgument;
     }
-    txRing[txTail].packet = packet;
+    size_t nullSeg = 0;
+    const bool ok = iwmBridgeCopyMbuf(packet, txRing[txTail].bytes, total, &nullSeg);
+    mbuf_freem(packet);
+    if (!ok) {
+        ++txDroppedCount;
+        if (txDroppedCount <= 8)
+            XYLog("[iwm-awdl] dropped malformed llw tx mbuf total=%zu nullSeg=%zu\n", total, nullSeg);
+        return kIOReturnError;
+    }
     txRing[txTail].length = uint16_t(total);
     txTail = (txTail + 1) % kTxRingCapacity;
     ++txUsed;
@@ -897,15 +934,23 @@ bool AirportItlwmIwmAWDLInterface::serviceTransmit()
             mbuf_t next = mbuf_nextpkt(pkt);
             mbuf_setnextpkt(pkt, nullptr);
             const size_t total = mbuf_pkthdr_len(pkt);
-            if (total < 14 || total > 1514) {
+            if (total < 14 || total > kMaxEthFrameLen) {
                 mbuf_freem(pkt);
                 ++txDroppedCount;
             } else {
-                txRing[txTail].packet = pkt;
-                txRing[txTail].length = uint16_t(total);
-                txTail = (txTail + 1) % kTxRingCapacity;
-                ++txUsed;
-                ++txQueuedCount;
+                size_t nullSeg = 0;
+                const bool ok = iwmBridgeCopyMbuf(pkt, txRing[txTail].bytes, total, &nullSeg);
+                mbuf_freem(pkt);
+                if (!ok) {
+                    ++txDroppedCount;
+                    if (txDroppedCount <= 8)
+                        XYLog("[iwm-awdl] dropped malformed awdl tx mbuf total=%zu nullSeg=%zu\n", total, nullSeg);
+                } else {
+                    txRing[txTail].length = uint16_t(total);
+                    txTail = (txTail + 1) % kTxRingCapacity;
+                    ++txUsed;
+                    ++txQueuedCount;
+                }
             }
             pkt = next;
         }
@@ -930,29 +975,19 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
     if (txUsed == 0)
         return kIOReturnNotFound;
 
-    mbuf_t ethPkt = txRing[txHead].packet;
-    const size_t ethLen = txRing[txHead].length;
-    txRing[txHead].packet = nullptr;
-    txRing[txHead].length = 0;
-    txHead = (txHead + 1) % kTxRingCapacity;
-    --txUsed;
-
-    if (!ethPkt || ethLen < 14 || ethLen > 1514) {
-        if (ethPkt)
-            mbuf_freem(ethPkt);
+    const unsigned slotIdx = txHead;
+    const size_t ethLen = txRing[slotIdx].length;
+    if (ethLen < 14 || ethLen > kMaxEthFrameLen) {
+        txRing[slotIdx].length = 0;
+        txHead = (txHead + 1) % kTxRingCapacity;
+        --txUsed;
         ++txDroppedCount;
         return kIOReturnBadArgument;
     }
 
-    uint8_t ethBuf[1520];
-    if (mbuf_copydata(ethPkt, 0, ethLen, ethBuf) != 0) {
-        mbuf_freem(ethPkt);
-        ++txDroppedCount;
-        return kIOReturnError;
-    }
-    mbuf_freem(ethPkt);
-
-    const uint8_t *dst = ethBuf;
+    const uint8_t *ethBuf = txRing[slotIdx].bytes;
+    uint8_t dstMac[6];
+    memcpy(dstMac, ethBuf, 6);
     const uint8_t *src = ethBuf + 6;
     const uint16_t etherType = iwmBridgeBE16(ethBuf + 12);
     const uint8_t *l3 = ethBuf + 14;
@@ -962,7 +997,7 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
     memset(outFrame, 0, 26);
     outFrame[0] = 0x88; // QoS Data
     outFrame[1] = 0x00;
-    memcpy(outFrame + 4, dst, 6);
+    memcpy(outFrame + 4, dstMac, 6);
     memcpy(outFrame + 10, src, 6);
     memcpy(outFrame + 16, ItlIwmAC8260::kAwdlBssid, 6);
     iwmBridgePutLE16(outFrame + 22, uint16_t((dataSequence++ & 0x0fffU) << 4));
@@ -975,6 +1010,9 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
         // Encapsulated as standard Apple AWDL IPv6 LLC/SNAP payload.
     } else {
         if (26 + 16 + l3Len > sizeof(outFrame)) {
+            txRing[slotIdx].length = 0;
+            txHead = (txHead + 1) % kTxRingCapacity;
+            --txUsed;
             ++txDroppedCount;
             return kIOReturnNoSpace;
         }
@@ -989,6 +1027,11 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
         bodyLen = 16 + l3Len;
     }
 
+    // Slot bytes have been copied into outFrame; advance the FIFO before allocating/notifying.
+    txRing[slotIdx].length = 0;
+    txHead = (txHead + 1) % kTxRingCapacity;
+    --txUsed;
+
     const size_t totalLen = 26 + bodyLen;
     mbuf_t outMbuf = iwmBridgeAllocMbuf(totalLen);
     if (!outMbuf) {
@@ -997,8 +1040,8 @@ IOReturn AirportItlwmIwmAWDLInterface::buildTransmit(mbuf_t *packet)
     }
     memcpy(mbuf_data(outMbuf), outFrame, totalLen);
     ++txBuiltCount;
-    if (!(dst[0] & 1))
-        notifyNativeDataPeer(dst, true, ethLen, iwmBridgeNowUS());
+    if (!(dstMac[0] & 1))
+        notifyNativeDataPeer(dstMac, true, ethLen, iwmBridgeNowUS());
     *packet = outMbuf;
     return kIOReturnSuccess;
 }
