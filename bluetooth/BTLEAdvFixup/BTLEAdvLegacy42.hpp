@@ -249,7 +249,8 @@ inline void emitLegacyRandomAddr(Legacy42Batch &out, const uint8_t addr[6]) {
     out.push(cmd, sizeof(cmd));
 }
 
-inline void emitLegacyParams(Legacy42Batch &out, const Legacy42Set &set, bool useRandomAddr) {
+inline void emitLegacyParams(Legacy42Batch &out, const Legacy42Set &set, bool useRandomAddr,
+                             bool fastAirDrop = false) {
     uint8_t cmd[18] = {};
     cmd[0] = uint8_t(kOpLegacyAdvParams & 0xff);
     cmd[1] = uint8_t(kOpLegacyAdvParams >> 8);
@@ -261,6 +262,13 @@ inline void emitLegacyParams(Legacy42Batch &out, const Legacy42Set &set, bool us
     // require Advertising_Interval_Min >= 0x00A0 (100 ms); shorter BT 5.0 intervals fail with 0x12.
     if ((advType == 0x02 || advType == 0x03) && minInt < 0x00a0)
         minInt = 0x00a0;
+    // Keep AirDrop (0x05) beacons responsive at 100 ms rather than 2000 ms so iPad/Samsung detect the Mac.
+    if (fastAirDrop && advType == 0x03) {
+        if (minInt > 0x00a0)
+            minInt = 0x00a0;
+        if (maxInt > 0x00a0)
+            maxInt = 0x00a0;
+    }
     if (maxInt < minInt)
         maxInt = minInt;
     cmd[3] = uint8_t(minInt & 0xff);
@@ -336,14 +344,16 @@ inline void syncActiveLegacyAdvertiser(Legacy42State &s, Legacy42Batch &out, boo
         return;
 
     const Legacy42Set &set = s.sets[target];
-    if (s.legacyAdvertising)
-        emitLegacyDisable(out);
+    // Always send LE_Set_Advertising_Enable(0) before LE_Set_Advertising_Parameters (0x2006)
+    // so Intel BT 4.2 (8087:0A2B) never returns 0x0C (Command Disallowed) if state drifted.
+    emitLegacyDisable(out);
 
+    const uint8_t score = scoreLegacyAdPayload(set.advData, set.advDataLen);
     const uint8_t *chosenAddr = set.hasRandomAddr ? set.randomAddr :
                                 (s.hasGeneralRandomAddr ? s.generalRandomAddr : nullptr);
     if (chosenAddr)
         emitLegacyRandomAddr(out, chosenAddr);
-    emitLegacyParams(out, set, chosenAddr != nullptr);
+    emitLegacyParams(out, set, chosenAddr != nullptr, score == 4);
     if (set.hasAdvData)
         emitLegacyAdvData(out, set);
     const uint8_t advType = mapExtPropsToLegacyAdvType(set.hasParams ? set.properties : 0);
@@ -353,9 +363,9 @@ inline void syncActiveLegacyAdvertiser(Legacy42State &s, Legacy42Batch &out, boo
 
     s.legacyAdvertising = true;
     s.activeHandle = target;
-    s.lastAdvertisedScore = scoreLegacyAdPayload(set.advData, set.advDataLen);
+    s.lastAdvertisedScore = score;
     ++s.advertisedCount;
-    if (s.lastAdvertisedScore == 4)
+    if (score == 4)
         ++s.airDropAdvCount;
 }
 
@@ -377,6 +387,10 @@ inline Legacy42Batch processLegacy42Command(Legacy42State &s, const uint8_t *hci
             memcpy(s.generalRandomAddr, hci + 3, 6);
             s.hasGeneralRandomAddr = true;
         }
+        return out;
+    }
+    if (op == kOpLegacyAdvEnable && len >= 4 && plen == 1) {
+        s.legacyAdvertising = (hci[3] != 0);
         return out;
     }
     if (!isExtAdvOpcode(op))

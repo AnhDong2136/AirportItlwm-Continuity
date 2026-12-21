@@ -58,6 +58,7 @@ static bool keepLegacyDupFilter {};
 static BTLEAdv::Legacy42State legacy42State {};
 static BTLEAdv::Legacy42MarkerQueue legacy42Queue {};
 static IOLock *legacy42SendLock {};
+static volatile uint32_t legacy42AdvEnableAckSeq {};
 static uint64_t legacy42MarkerSinceNs {};
 static uint32_t legacy42Translated {}, legacy42Advertised {}, legacy42Rewritten {},
                 legacy42SendFailures {}, legacy42Expired {}, legacy42CapsPatched {},
@@ -529,8 +530,28 @@ static IOReturn sendLegacy42Translation(void *that, IOService *provider, Standar
         IOLockLock(legacy42SendLock);
 
     for (uint8_t i = 0; i < batch.cmdCount; ++i) {
-        if (sendExtra(that, provider, request, batch.cmds[i].bytes, batch.cmds[i].length, timeout) != kIOReturnSuccess)
+        const bool isDisable = batch.cmds[i].length >= 4 &&
+            batch.cmds[i].bytes[0] == uint8_t(BTLEAdv::kOpLegacyAdvEnable & 0xff) &&
+            batch.cmds[i].bytes[1] == uint8_t(BTLEAdv::kOpLegacyAdvEnable >> 8) &&
+            batch.cmds[i].bytes[2] == 1 && batch.cmds[i].bytes[3] == 0x00;
+        const uint32_t ackBefore = isDisable ?
+            __atomic_load_n(&legacy42AdvEnableAckSeq, __ATOMIC_ACQUIRE) : 0;
+        const IOReturn sent = sendExtra(that, provider, request, batch.cmds[i].bytes, batch.cmds[i].length, timeout);
+        if (sent != kIOReturnSuccess)
             noteHook("BTLEAdvLegacy42SendFailures", bumpCounter(legacy42SendFailures));
+        // Wait for controller's Command Complete for LE_Set_Advertising_Enable(0) before
+        // sending 0x2005/0x2006 so Intel BT 4.2 (8087:0A2B) leaves Advertising state first.
+        if (isDisable && i + 1 < batch.cmdCount) {
+            if (interruptPipe) {
+                for (unsigned waitMs = 0; waitMs < 15; ++waitMs) {
+                    if (__atomic_load_n(&legacy42AdvEnableAckSeq, __ATOMIC_ACQUIRE) != ackBefore)
+                        break;
+                    IOSleep(1);
+                }
+            } else {
+                IOSleep(3);
+            }
+        }
     }
     noteHook("BTLEAdvLegacy42Translated", bumpCounter(legacy42Translated));
 
@@ -905,6 +926,9 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
                     legacy42CapsPatched |= legacy42CapsBit;
                     legacy42CapsNow = legacy42CapsPatched;
                 } else {
+                    if (event[0] == 0x0e && size >= 6 &&
+                        uint16_t(event[3] | (event[4] << 8)) == BTLEAdv::kOpLegacyAdvEnable)
+                        __atomic_add_fetch(&legacy42AdvEnableAckSeq, 1, __ATOMIC_RELEASE);
                     (void)BTLEAdv::legacy42HciCompletionCheck(event, size, &legacy42HciErrNow, &legacy42EnableOkNow);
                 }
             }
