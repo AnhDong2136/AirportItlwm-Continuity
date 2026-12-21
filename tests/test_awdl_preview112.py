@@ -498,6 +498,9 @@ struct GateStub {
         return fn(nullptr, self, arg, nullptr, nullptr);
     }
 };
+namespace AirportWCL {
+inline bool iwmAWDLContinuityMediaActive(const void *) { return false; }
+}
 struct AirportItlwmSkywalkInterface {
     HalService *fHalService = nullptr;
     GateStub *_fCommandGate = nullptr;
