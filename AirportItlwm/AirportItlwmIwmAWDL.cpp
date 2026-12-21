@@ -524,7 +524,9 @@ void AirportItlwmIwmAWDLInterface::publishDiag(bool force)
     setProperty("IwmAWDLChannel", fixedChannel, 32);
     setProperty("IwmAWDLActionRx", actionDelivered, 32);
     setProperty("IwmAWDLDataRx", rxDataDelivered, 32);
+    setProperty("IwmAWDLDataDrop", rxDataDropped, 32);
     setProperty("IwmAWDLTxBuilt", txBuiltCount, 32);
+    setProperty("IwmAWDLTxDrop", txDroppedCount, 32);
     setProperty("IwmAWDLSyncMI", syncMIBuilt, 32);
     setProperty("IwmAWDLSyncPSF", syncPSFBuilt, 32);
     setProperty("IwmAWDLWinStarts", nativeWindowStarts, 32);

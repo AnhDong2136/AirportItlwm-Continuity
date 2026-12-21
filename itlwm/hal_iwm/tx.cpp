@@ -463,6 +463,8 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
     size_t resp_len;
     int err;
     uint16_t appliedMcc = 0;
+    const uint32_t *respChannels = nullptr;
+    uint32_t respNChannels = 0;
     int resp_v3 = isset(sc->sc_enabled_capa,
                         IWM_UCODE_TLV_CAPA_LAR_SUPPORT_V3);
     
@@ -510,6 +512,8 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
             goto out;
         }
         appliedMcc = resp->mcc;
+        respChannels = resp->channels;
+        respNChannels = le32toh(resp->n_channels);
     } else {
         struct iwm_mcc_update_resp_v1 *resp_v1;
         resp_len = iwm_rx_packet_payload_len(pkt);
@@ -525,6 +529,8 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
             goto out;
         }
         appliedMcc = resp_v1->mcc;
+        respChannels = resp_v1->channels;
+        respNChannels = le32toh(resp_v1->n_channels);
     }
     {
         const uint16_t mccHost = le16toh(appliedMcc);
@@ -533,6 +539,36 @@ iwm_send_update_mcc_cmd(struct iwm_softc *sc, const char *alpha2)
         const bool isAsciiUpper = (c0 >= 'A' && c0 <= 'Z') && (c1 >= 'A' && c1 <= 'Z');
         const bool isWorld = (c0 == 'Z' && c1 == 'Z') || (c0 == '0' && c1 == '0') || (c0 == 'X' && c1 == '0');
         if (isAsciiUpper && !isWorld) {
+            if (respChannels && respNChannels > 0) {
+                const bool is8k = (sc->sc_device_family >= IWM_DEVICE_FAMILY_8000);
+                const uint8_t *table = is8k ? iwm_nvm_channels_8000 : iwm_nvm_channels;
+                const size_t maxChans = is8k ? nitems(iwm_nvm_channels_8000) : nitems(iwm_nvm_channels);
+                const size_t count = respNChannels < maxChans ? size_t(respNChannels) : maxChans;
+                uint16_t chFlags[64] = {};
+                if (count <= nitems(chFlags)) {
+                    for (size_t i = 0; i < count; ++i)
+                        chFlags[i] = htole16(static_cast<uint16_t>(le32toh(respChannels[i]) & 0xffffU));
+                    iwm_init_channel_map(sc, chFlags, table, count);
+                    struct ieee80211com *ic = &sc->sc_ic;
+                    memset(ic->ic_chan_avail, 0, sizeof(ic->ic_chan_avail));
+                    memset(ic->ic_chan_active, 0, sizeof(ic->ic_chan_active));
+                    static const unsigned kModeFlags[] = {
+                        0, IEEE80211_CHAN_A, IEEE80211_CHAN_B,
+                        IEEE80211_CHAN_PUREG, IEEE80211_CHAN_HT,
+                        IEEE80211_CHAN_VHT | IEEE80211_CHAN_HT,
+                        IEEE80211_CHAN_VHT | IEEE80211_CHAN_HT
+                    };
+                    for (unsigned i = 0; i <= IEEE80211_CHAN_MAX; ++i) {
+                        const unsigned flags = ic->ic_channels[i].ic_flags;
+                        if (!flags)
+                            continue;
+                        setbit(ic->ic_chan_avail, i);
+                        if (ic->ic_curmode < nitems(kModeFlags) &&
+                            (!ic->ic_curmode || (flags & kModeFlags[ic->ic_curmode])))
+                            setbit(ic->ic_chan_active, i);
+                    }
+                }
+            }
             const bool changed = sc->sc_fw_mcc_int != appliedMcc;
             sc->sc_fw_mcc[0] = c0;
             sc->sc_fw_mcc[1] = c1;

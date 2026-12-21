@@ -278,7 +278,10 @@ iwm_init_channel_map(struct iwm_softc *sc, const uint16_t * const nvm_ch_flags,
             }
         }
 
-        if (ch_flags & IWM_NVM_CHANNEL_DFS) {
+        // Match ItlIwx: only IWM_NVM_CHANNEL_RADAR (bit 4) indicates mandatory DFS radar detection.
+        // IWM_NVM_CHANNEL_DFS (bit 7) is a generic candidate bit set on UNII-1 (ch 44) and UNII-3 (ch 149),
+        // which causes macOS IO80211AWDLPeerManager to report ch 44 as DFS and disallow ch 149 even in US.
+        if (ch_flags & IWM_NVM_CHANNEL_RADAR) {
             channel->ic_flags |= IEEE80211_CHAN_DFS;
         }
 
@@ -3570,7 +3573,15 @@ iwm_init_hw(struct iwm_softc *sc)
     }
     
     if (isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT)) {
-        err = iwm_send_update_mcc_cmd(sc, "ZZ");
+        char initCC[3] = {};
+        const char *larCC = "ZZ";
+        if (PE_parse_boot_argn("itlwm_cc", initCC, sizeof(initCC)) &&
+            initCC[0] >= 'A' && initCC[0] <= 'Z' &&
+            initCC[1] >= 'A' && initCC[1] <= 'Z' &&
+            initCC[0] != 'X' && !(initCC[0] == 'Z' && initCC[1] == 'Z')) {
+            larCC = initCC;
+        }
+        err = iwm_send_update_mcc_cmd(sc, larCC);
         if (err) {
             XYLog("%s: could not init LAR (error %d)\n",
                   DEVNAME(sc), err);
